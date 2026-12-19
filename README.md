@@ -82,6 +82,10 @@ npm test
 
 Covers JSONC-preserving edits and revisions, permission rule evaluation, skill discovery precedence, profile seeding/cloning, MCP/agents/plugins/memory/CLI behavior, effective config precedence and legacy warnings, and the HTTP API including origin checks.
 
+## License
+
+[MIT](LICENSE) © 2026 XijlI
+
 ## Project layout
 
 ```
