@@ -6,7 +6,7 @@ import { readConfig, applyConfigOps, writeRawConfig } from './src/config.mjs';
 import { readState, writeState } from './src/store.mjs';
 import { DEFAULT_PROFILE, normalizeProjectDir, profilePaths } from './src/paths.mjs';
 import { listProfiles, createProfile, deleteProfile, ensureProfile, profileExists, launcherCommand } from './src/profiles.mjs';
-import { discoverSkills, readSkill, writeSkill, deleteSkill, setSkillHidden } from './src/skills.mjs';
+import { discoverSkills, readSkill, writeSkill, deleteSkill, setSkillHidden, listSkillSources, addSkillSource, skillSourceAddOps, skillSourceRemoveOps } from './src/skills.mjs';
 import { withSkillEnabled } from './src/permissions.mjs';
 import { readMcpServers, mcpSetOps, mcpRemoveOps, mcpToggleOps, MCP_NAME_RE } from './src/mcp.mjs';
 import { listPlugins, pluginToggleOps, PLUGIN_ID_RE } from './src/plugins.mjs';
@@ -317,7 +317,42 @@ async function handleApi(req, res, url) {
       configDir: profileInfo.configDir,
       native: Array.isArray(config.config.permissions) || Object.hasOwn(config.config, 'agents') || Array.isArray(config.config.plugins),
       skills: discoverSkills({ configDir: profileInfo.configDir, projectDir: projectDir || null, config: config.config }),
+      sources: listSkillSources({ configDir: profileInfo.configDir, projectDir: projectDir || null, config: config.config }),
     });
+  }
+  if (method === 'POST' && pathname === '/api/skills/sources') {
+    const body = await readBody(req);
+    const profile = resolveProfile(null, new URLSearchParams({ profile: body.profile || sp.get('profile') || '' }));
+    const ctx = context(new URLSearchParams({
+      profile,
+      project: body.project ?? sp.get('project') ?? '',
+    }));
+    const projectDir = ctx.projectDir || null;
+    const added = addSkillSource({
+      configDir: ctx.profileInfo.configDir,
+      projectDir,
+      config: ctx.config.config,
+      entry: body.entry,
+    });
+    const next = applyConfigOps(profile, skillSourceAddOps(ctx.config.config, added.entry), body.expectedRevision ?? ctx.config.revision);
+    return sendJson(res, 200, {
+      success: true,
+      ...added,
+      revision: next.revision,
+      sources: listSkillSources({ configDir: ctx.profileInfo.configDir, projectDir, config: next.config }),
+    });
+  }
+  if (method === 'DELETE' && pathname === '/api/skills/sources') {
+    const body = await readBody(req);
+    const entry = body.entry ?? sp.get('entry');
+    if (typeof entry !== 'string' || !entry.trim()) throw fail(400, 'Skill source entry is required');
+    const profile = resolveProfile(null, new URLSearchParams({ profile: body.profile || sp.get('profile') || '' }));
+    const ctx = context(new URLSearchParams({
+      profile,
+      project: body.project ?? sp.get('project') ?? '',
+    }));
+    const next = applyConfigOps(profile, skillSourceRemoveOps(ctx.config.config, entry), body.expectedRevision ?? ctx.config.revision);
+    return sendJson(res, 200, { success: true, entry, revision: next.revision });
   }
   if (method === 'POST' && pathname === '/api/skills/author') {
     const body = await readBody(req);

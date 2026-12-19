@@ -71,6 +71,99 @@ export function skillSourceRoots({ configDir, projectDir, config }) {
   });
 }
 
+/** Resolve one `skills[]` entry using the same rules as OpenCode discovery. */
+export function resolveSkillSourceEntry(entry, { configDir, projectDir = null } = {}) {
+  if (typeof entry !== 'string' || !entry.trim()) return { kind: 'invalid', path: null, url: null };
+  if (/^https?:\/\//i.test(entry)) return { kind: 'url', path: null, url: entry };
+  const home = homeDir();
+  let resolved = entry;
+  if (entry.startsWith('~/') || entry === '~') resolved = path.join(home, entry.slice(1));
+  else if (!path.isAbsolute(entry)) resolved = path.resolve(projectDir || configDir, entry);
+  return { kind: 'dir', path: path.resolve(resolved), url: null };
+}
+
+/** Describe each `skills[]` entry in config: type, resolved path, status and number of discovered skills. */
+export function listSkillSources({ configDir, projectDir = null, config = {} }) {
+  const entries = Array.isArray(config?.skills) ? config.skills : [];
+  return entries.filter((entry) => typeof entry === 'string').map((entry) => {
+    const resolved = resolveSkillSourceEntry(entry, { configDir, projectDir });
+    if (resolved.kind === 'url') {
+      return { entry, kind: 'url', path: null, url: resolved.url, exists: true, isDirectory: false, count: null, error: null };
+    }
+    if (resolved.kind === 'invalid') {
+      return { entry, kind: 'invalid', path: null, url: null, exists: false, isDirectory: false, count: 0, error: 'Empty path' };
+    }
+    let exists = false;
+    let isDirectory = false;
+    let error = null;
+    try {
+      const stat = fs.statSync(resolved.path);
+      exists = true;
+      isDirectory = stat.isDirectory();
+      if (!isDirectory) error = 'Not a directory';
+    } catch {
+      error = 'Directory not found';
+    }
+    const count = isDirectory
+      ? scanRoot({ dir: resolved.path, label: 'skills config', scope: 'extra' }).length
+      : 0;
+    return {
+      entry, kind: 'dir', path: resolved.path, url: null, exists, isDirectory, count, error,
+    };
+  });
+}
+
+/** Validate and normalize a new `skills[]` entry (local directory or HTTP catalog URL). */
+export function addSkillSource({ configDir, projectDir = null, config = {}, entry }) {
+  if (typeof entry !== 'string') throw Object.assign(new Error('Skill source must be a path or URL'), { statusCode: 400 });
+  const value = entry.trim();
+  if (!value) throw Object.assign(new Error('Skill source path is required'), { statusCode: 400 });
+  if (value.length > 2048) throw Object.assign(new Error('Skill source path is too long'), { statusCode: 400 });
+  if (/[\0\r\n]/.test(value)) throw Object.assign(new Error('Skill source cannot contain control characters'), { statusCode: 400 });
+
+  const resolved = resolveSkillSourceEntry(value, { configDir, projectDir });
+  if (resolved.kind === 'url') {
+    let parsed;
+    try { parsed = new URL(value); } catch { throw Object.assign(new Error('Invalid skill catalog URL'), { statusCode: 400 }); }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw Object.assign(new Error('Skill catalog URL must use http or https'), { statusCode: 400 });
+    }
+  } else {
+    let stat = null;
+    try { stat = fs.statSync(resolved.path); } catch {}
+    if (!stat) throw Object.assign(new Error(`Skill directory not found: ${resolved.path}`), { statusCode: 400 });
+    if (!stat.isDirectory()) throw Object.assign(new Error(`Skill source is not a directory: ${resolved.path}`), { statusCode: 400 });
+  }
+
+  const already = () => Object.assign(new Error('Skill source is already configured'), { statusCode: 409 });
+  const samePath = (a, b) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
+  const existing = Array.isArray(config?.skills) ? config.skills.filter((item) => typeof item === 'string') : [];
+  for (const item of existing) {
+    if (item === value) throw already();
+    const other = resolveSkillSourceEntry(item, { configDir, projectDir });
+    if (resolved.kind === 'dir' && other.kind === 'dir' && samePath(resolved.path, other.path)) throw already();
+    if (resolved.kind === 'url' && other.kind === 'url'
+      && value.replace(/\/+$/, '') === item.trim().replace(/\/+$/, '')) throw already();
+  }
+  return { entry: value, kind: resolved.kind, path: resolved.path, url: resolved.url };
+}
+
+export function skillSourceAddOps(config, entry) {
+  const current = Array.isArray(config?.skills) ? config.skills : [];
+  return [{ op: 'set', path: ['skills'], value: [...current, entry] }];
+}
+
+export function skillSourceRemoveOps(config, entry) {
+  const current = Array.isArray(config?.skills) ? config.skills : [];
+  if (!current.includes(entry)) {
+    throw Object.assign(new Error('Skill source not found in config'), { statusCode: 404 });
+  }
+  const next = current.filter((item) => item !== entry);
+  return next.length
+    ? [{ op: 'set', path: ['skills'], value: next }]
+    : [{ op: 'remove', path: ['skills'] }];
+}
+
 function readSkillFile(file, meta) {
   let content = '';
   try { content = fs.readFileSync(file, 'utf8'); } catch { return null; }

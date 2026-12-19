@@ -277,6 +277,47 @@ test('agents: markdown toggle and edit', async () => {
   assert.match(fs.readFileSync(path.join(dir, 'review.md'), 'utf8'), /Extra line/);
 });
 
+test('skill sources: manage external directories in config skills[]', async () => {
+  const external = path.join(home, 'hermes', 'profiles', 'work', 'skills');
+  fs.mkdirSync(path.join(external, 'hermes-export'), { recursive: true });
+  fs.writeFileSync(path.join(external, 'hermes-export', 'SKILL.md'), '---\nname: Hermes Export\ndescription: Imported from Hermes\n---\n\nSteps\n');
+
+  let res = await call('/api/skills');
+  assert.equal(res.json.skills.some((skill) => skill.id === 'hermes-export'), false);
+  assert.deepEqual(res.json.sources, []);
+
+  res = await call('/api/skills/sources', { method: 'POST', body: { profile: 'default', project: '', entry: external } });
+  assert.equal(res.status, 200);
+  assert.equal(res.json.entry, external);
+  assert.equal(res.json.sources.length, 1);
+  assert.equal(res.json.sources[0].isDirectory, true);
+  assert.equal(res.json.sources[0].count, 1);
+  const cfg = await call('/api/config');
+  assert.deepEqual(cfg.json.config.skills, [external]);
+
+  res = await call('/api/skills');
+  const migrated = res.json.skills.find((skill) => skill.id === 'hermes-export');
+  assert.ok(migrated);
+  assert.equal(migrated.scope, 'extra');
+  assert.equal(migrated.source, 'skills config');
+  assert.equal(res.json.sources.length, 1);
+
+  const dup = await call('/api/skills/sources', { method: 'POST', body: { profile: 'default', project: '', entry: external } });
+  assert.equal(dup.status, 409);
+  const missing = await call('/api/skills/sources', { method: 'POST', body: { profile: 'default', project: '', entry: path.join(home, 'nope') } });
+  assert.equal(missing.status, 400);
+
+  res = await call('/api/skills/sources', { method: 'DELETE', body: { profile: 'default', entry: external } });
+  assert.equal(res.status, 200);
+  res = await call('/api/skills');
+  assert.equal(res.json.sources.length, 0);
+  assert.equal(res.json.skills.some((skill) => skill.id === 'hermes-export'), false);
+  const afterCfg = await call('/api/config');
+  assert.equal(Object.hasOwn(afterCfg.json.config, 'skills'), false);
+  const missingDelete = await call('/api/skills/sources', { method: 'DELETE', body: { profile: 'default', entry: external } });
+  assert.equal(missingDelete.status, 404);
+});
+
 test('rejects cross-origin mutations and unknown API paths', async () => {
   const res = await call('/api/profiles/active', {
     method: 'POST',

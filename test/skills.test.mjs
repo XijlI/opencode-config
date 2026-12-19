@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { discoverSkills, readSkill, writeSkill, deleteSkill, setSkillHidden } from '../src/skills.mjs';
+import { discoverSkills, readSkill, writeSkill, deleteSkill, setSkillHidden, addSkillSource, listSkillSources, skillSourceAddOps, skillSourceRemoveOps } from '../src/skills.mjs';
 
 let home;
 let originalHome;
@@ -111,6 +111,63 @@ test('setSkillHidden edits frontmatter and handles metadata autoinvoke override'
 
   assert.throws(() => setSkillHidden({ configDir, config, id: 'missing', hidden: true }), (error) => error.statusCode === 404);
   assert.throws(() => setSkillHidden({ configDir, config, id: 'toggle-me', hidden: 'yes' }), (error) => error.statusCode === 400);
+});
+
+test('external skill sources: config skills[] entries are listed, validated and edited', () => {
+  const configDir = path.join(home, '.config', 'opencode');
+  const external = path.join(home, '.hermes', 'profiles', 'work', 'skills');
+  write(path.join(external, 'hermes-export', 'SKILL.md'), '---\nname: Hermes Export\ndescription: Imported from Hermes\n---\n\nSteps\n');
+  write(path.join(external, 'flat-extra.md'), '---\nname: Flat Extra\ndescription: Flat file\n---\n\nBody\n');
+  const fileNotDir = path.join(home, 'not-a-dir.txt');
+  write(fileNotDir, 'x');
+
+  // Discovery picks up skills from an explicit source root.
+  let config = { skills: ['~/.hermes/profiles/work/skills'] };
+  let sources = listSkillSources({ configDir, config });
+  assert.equal(sources.length, 1);
+  assert.equal(sources[0].kind, 'dir');
+  assert.equal(sources[0].path, external);
+  assert.equal(sources[0].isDirectory, true);
+  assert.equal(sources[0].count, 2);
+  let skills = discoverSkills({ configDir, config });
+  assert.equal(skills.find((skill) => skill.id === 'hermes-export').scope, 'extra');
+  assert.ok(skills.find((skill) => skill.id === 'flat-extra'));
+
+  // Missing paths and files are reported without throwing.
+  sources = listSkillSources({ configDir, config: { skills: [path.join(home, 'gone'), fileNotDir] } });
+  assert.equal(sources[0].exists, false);
+  assert.equal(sources[0].count, 0);
+  assert.equal(sources[1].exists, true);
+  assert.equal(sources[1].isDirectory, false);
+
+  // addSkillSource validates, trims and rejects duplicates by resolved path.
+  const added = addSkillSource({ configDir, config: {}, entry: `  ~/.hermes/profiles/work/skills  ` });
+  assert.equal(added.entry, '~/.hermes/profiles/work/skills');
+  assert.equal(added.kind, 'dir');
+  assert.equal(added.path, external);
+  assert.ok(skillSourceAddOps({}, added.entry)[0].value.includes(added.entry));
+  config = { skills: [added.entry] };
+  assert.throws(() => addSkillSource({ configDir, config, entry: external }), (error) => error.statusCode === 409);
+  assert.throws(
+    () => addSkillSource({ configDir, config, entry: path.join(home, '.hermes', 'profiles', 'work', 'skills') }),
+    (error) => error.statusCode === 409,
+  );
+  assert.throws(() => addSkillSource({ configDir, config, entry: path.join(home, 'missing') }), (error) => error.statusCode === 400);
+  assert.throws(() => addSkillSource({ configDir, config, entry: fileNotDir }), (error) => error.statusCode === 400);
+  assert.throws(() => addSkillSource({ configDir, config, entry: '   ' }), (error) => error.statusCode === 400);
+
+  // HTTP catalogs are accepted as-is.
+  const catalog = addSkillSource({ configDir, config, entry: 'https://example.com/skills/' });
+  assert.equal(catalog.kind, 'url');
+  assert.equal(catalog.url, 'https://example.com/skills/');
+  assert.throws(() => addSkillSource({ configDir, config, entry: 'ftp://example.com/skills' }), (error) => error.statusCode === 400);
+  assert.equal(listSkillSources({ configDir, config: { skills: ['https://example.com/skills/'] } })[0].kind, 'url');
+
+  // Add/remove ops rewrite the config skills array and clean up when empty.
+  assert.deepEqual(skillSourceAddOps({ skills: ['a'] }, 'b'), [{ op: 'set', path: ['skills'], value: ['a', 'b'] }]);
+  assert.deepEqual(skillSourceRemoveOps({ skills: ['a', 'b'] }, 'a'), [{ op: 'set', path: ['skills'], value: ['b'] }]);
+  assert.deepEqual(skillSourceRemoveOps({ skills: ['b'] }, 'b'), [{ op: 'remove', path: ['skills'] }]);
+  assert.throws(() => skillSourceRemoveOps({ skills: ['b'] }, 'nope'), (error) => error.statusCode === 404);
 });
 
 test('skill read/write/delete works for existing and new skills', () => {

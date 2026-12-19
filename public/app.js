@@ -1000,6 +1000,7 @@ PAGES.skills = {
   async load() { return api(withCtx('/api/skills')); },
   render(data) {
     const skills = data.skills || [];
+    const sources = data.sources || [];
     const cards = skills.map((skill) => {
       const searchText = [skill.id, skill.name, skill.description, skill.source, skill.path]
         .filter(Boolean).join(' ').toLowerCase();
@@ -1061,11 +1062,53 @@ PAGES.skills = {
     const grid = skills.length ? `
       <div class="grid cards" id="skills-grid">${cards}</div>
       <div class="card" id="skills-no-match" hidden><div class="empty"><strong>No matching skills</strong>Try a different search or filter.</div></div>`
-      : `<div class="card"><div class="empty"><strong>No skills found</strong>Create a skill here, or add a SKILL.md under a discovered skills directory.</div></div>`;
+      : `<div class="card"><div class="empty"><strong>No skills found</strong>Create a skill here, or add an external skill source below.</div></div>`;
+
+    const sourceRows = sources.map((source) => {
+      const isUrl = source.kind === 'url';
+      const statusPillHtml = isUrl
+        ? '<span class="pill outline">URL catalog</span>'
+        : source.isDirectory
+          ? '<span class="pill allow">Directory</span>'
+          : source.exists
+            ? '<span class="pill ask">Not a directory</span>'
+            : '<span class="pill deny">Missing</span>';
+      const summary = isUrl
+        ? 'Fetched by OpenCode from the catalog\'s index.json when skills are used.'
+        : source.isDirectory
+          ? `${source.count} skill${source.count === 1 ? '' : 's'} discovered here`
+          : (source.error || 'Path does not resolve to a directory.');
+      const resolved = !isUrl && source.path && source.path !== source.entry
+        ? `<div class="path muted tiny mt">${esc(source.path)}</div>` : '';
+      return `<div class="row">
+        <div class="row-main">
+          <div class="row-title"><span class="path">${esc(source.entry)}</span>${statusPillHtml}</div>
+          ${resolved}
+          <div class="row-desc">${esc(summary)}</div>
+        </div>
+        <div class="row-side">
+          <button class="btn sm danger" type="button" data-remove-skill-source="${esc(source.entry)}">${icon('trash')} Remove</button>
+        </div>
+      </div>`;
+    }).join('');
+    const sourcesCard = `
+      <div class="card mb" id="skill-sources">
+        <div class="card-head">
+          <div>
+            <h2>External skill sources</h2>
+            <p>Directories or HTTP catalogs listed in <span class="mono">skills[]</span> of the active config. Point OpenCode at an existing folder (for example a Hermes profile's <span class="mono">skills/</span>) without copying files.</p>
+          </div>
+          <button class="btn sm primary" type="button" id="add-skill-source">${icon('plus')} Add source</button>
+        </div>
+        ${sources.length
+          ? `<div class="rows" style="border-top:1px solid var(--line)">${sourceRows}</div>`
+          : '<div class="empty" style="padding:14px 16px"><strong>No external sources</strong>Add a directory to extend skill discovery beyond the built-in OpenCode locations.</div>'}
+      </div>`;
 
     return `
       ${pageHead('Skills', 'Discovered from OpenCode v2 skill locations and <span class="mono">skills[]</span> config entries. Toggling writes a <span class="mono">{action: "skill", resource: id, effect: ...}</span> permission rule for the model; "Hidden from model" edits the skill\'s frontmatter.', `<button class="btn primary" type="button" id="new-skill">${icon('plus')} New skill</button>`)}
       <div class="note mb">Search order (later overrides earlier): <span class="mono">~/.claude/skills</span> → <span class="mono">~/.agents/skills</span> → <span class="mono">~/.config/opencode/skills</span> → project <span class="mono">.claude/.agents/.opencode skills</span> → config <span class="mono">skills[]</span> paths. Any skill disabled for the model via <span class="mono">permissions</span> is not advertised to the model or loaded when the model calls its <span class="mono">skill</span> tool; in OpenCode V2, an explicit <span class="mono">@id</span> mention is user activation and still loads it. <strong>Hidden from model</strong> writes <span class="mono">disable-model-invocation</span> in frontmatter (updating <span class="mono">metadata.opencode/autoinvoke</span> when present) — it only omits the skill from the model's list; loading it by ID still works.</div>
+      ${sourcesCard}
       ${toolbar}
       ${grid}`;
   },
@@ -1231,6 +1274,63 @@ PAGES.skills = {
         toast(`Deleted ${id}`);
         await route();
       } catch (error) { toast(error.message, 'error'); }
+    }));
+
+    $('#add-skill-source')?.addEventListener('click', () => {
+      openModal({
+        title: 'Add skill source',
+        subtitle: 'Adds an entry to skills[] in the active opencode.json(c)',
+        body: `
+          <div class="field">
+            <label for="skill-source-entry">Directory path or catalog URL</label>
+            <input id="skill-source-entry" class="mono" type="text" spellcheck="false" placeholder="~/.hermes/profiles/default/skills" />
+            <span class="hint">Use an absolute path or <span class="mono">~/</span> for a directory; relative paths resolve from the active project (or the config directory). A directory can contain flat <span class="mono">*.md</span> skills or <span class="mono">&lt;name&gt;/SKILL.md</span> folders (searched up to six levels deep). <span class="mono">http(s)://</span> skill catalog URLs are also accepted.</span>
+          </div>`,
+        footer: `<button class="btn" type="button" data-close>Cancel</button>
+                 <button class="btn primary" type="button" id="skill-source-save">Add source</button>`,
+        onMount: (dialog, close) => {
+          const input = $('#skill-source-entry', dialog);
+          const save = async () => {
+            const entry = (input.value || '').trim();
+            if (!entry) { toast('Enter a directory path or catalog URL', 'error'); return; }
+            const button = $('#skill-source-save', dialog);
+            button.disabled = true;
+            try {
+              await api('/api/skills/sources', { method: 'POST', body: { profile: state.profile, project: state.project, entry } });
+              toast('Skill source added');
+              close();
+              await route();
+            } catch (error) {
+              toast(error.message, 'error');
+              button.disabled = false;
+            }
+          };
+          $('#skill-source-save', dialog).addEventListener('click', save);
+          input.addEventListener('keydown', (event) => {
+            if (event.key === 'Enter') { event.preventDefault(); save(); }
+          });
+          input.focus();
+        },
+      });
+    });
+    $$('[data-remove-skill-source]').forEach((button) => button.addEventListener('click', async () => {
+      const entry = button.dataset.removeSkillSource;
+      const ok = await confirmDialog({
+        title: 'Remove skill source?',
+        message: `Remove "${entry}" from skills[]? Files in the directory are not deleted.`,
+        confirmLabel: 'Remove',
+        danger: true,
+      });
+      if (!ok) return;
+      button.disabled = true;
+      try {
+        await api('/api/skills/sources', { method: 'DELETE', body: { profile: state.profile, entry } });
+        toast('Skill source removed');
+        await route();
+      } catch (error) {
+        toast(error.message, 'error');
+        button.disabled = false;
+      }
     }));
   },
 };
