@@ -1,0 +1,280 @@
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createApp } from '../server.mjs';
+
+let home;
+let originalHome;
+let originalUserProfile;
+let originalSkipSeed;
+let server;
+let base;
+
+before(async () => {
+  originalHome = process.env.HOME;
+  originalUserProfile = process.env.USERPROFILE;
+  originalSkipSeed = process.env.OPENCODE_CONFIG_SKIP_AUTH_SEED;
+  home = fs.mkdtempSync(path.join(os.tmpdir(), 'oc-config-api-'));
+  process.env.HOME = home;
+  process.env.USERPROFILE = home;
+  process.env.OPENCODE_CONFIG_SKIP_AUTH_SEED = '1';
+  server = createApp();
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  base = `http://127.0.0.1:${server.address().port}`;
+});
+
+after(async () => {
+  await new Promise((resolve) => server.close(resolve));
+  if (originalHome === undefined) delete process.env.HOME; else process.env.HOME = originalHome;
+  if (originalUserProfile === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = originalUserProfile;
+  if (originalSkipSeed === undefined) delete process.env.OPENCODE_CONFIG_SKIP_AUTH_SEED; else process.env.OPENCODE_CONFIG_SKIP_AUTH_SEED = originalSkipSeed;
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+async function call(pathname, options = {}) {
+  const init = { method: options.method || 'GET', headers: { ...(options.headers || {}) } };
+  if (options.body !== undefined) {
+    init.headers['Content-Type'] = 'application/json';
+    init.body = JSON.stringify(options.body);
+  }
+  const response = await fetch(base + pathname, init);
+  const text = await response.text();
+  let json = null;
+  try { json = JSON.parse(text); } catch {}
+  return { status: response.status, json, text, headers: response.headers };
+}
+
+test('serves UI and health', async () => {
+  const page = await call('/');
+  assert.equal(page.status, 200);
+  assert.match(page.text, /OpenCode Config/);
+  const health = await call('/api/health');
+  assert.deepEqual(health.json, { ok: true, name: 'opencode-config', version: '0.1.0' });
+  const traversal = await call('/..%2fserver.mjs');
+  assert.equal(traversal.status, 403);
+});
+
+test('bootstrap works on a fresh home and creates config on first patch', async () => {
+  const boot = await call('/api/bootstrap');
+  assert.equal(boot.status, 200);
+  assert.equal(boot.json.activeProfile, 'default');
+  assert.match(boot.json.activePaths.configDir, /\.config[\\/]opencode$/);
+
+  const before = await call('/api/config');
+  assert.equal(before.json.exists, false);
+  const patched = await call('/api/config', {
+    method: 'PATCH',
+    body: { profile: 'default', expectedRevision: null, ops: [{ op: 'set', path: ['shell'], value: '/bin/zsh' }] },
+  });
+  assert.equal(patched.status, 200);
+  assert.equal(patched.json.config.shell, '/bin/zsh');
+  const file = boot.json.activePaths.configDir + path.sep + 'opencode.jsonc';
+  assert.equal(fs.existsSync(file), true);
+
+  const stale = await call('/api/config', {
+    method: 'PATCH',
+    body: { profile: 'default', expectedRevision: null, ops: [{ op: 'set', path: ['shell'], value: '/bin/bash' }] },
+  });
+  assert.equal(stale.status, 409);
+});
+
+test('skills toggle writes native permissions rules', async () => {
+  const dir = path.join(home, '.config', 'opencode', 'skills', 'pdf-tools');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'SKILL.md'), '---\nname: PDF Tools\ndescription: Work with PDFs\n---\n\nSteps\n');
+  let res = await call('/api/skills');
+  const skill = res.json.skills.find((entry) => entry.id === 'pdf-tools');
+  assert.ok(skill);
+  assert.equal(skill.enabled, true);
+
+  res = await call('/api/skills/pdf-tools/toggle', { method: 'POST', body: { profile: 'default' } });
+  assert.equal(res.status, 200);
+  assert.equal(res.json.enabled, false);
+  const cfg = await call('/api/config');
+  assert.deepEqual(cfg.json.config.permissions, [{ action: 'skill', resource: 'pdf-tools', effect: 'deny' }]);
+
+  res = await call('/api/skills');
+  assert.equal(res.json.skills.find((entry) => entry.id === 'pdf-tools').enabled, false);
+
+  res = await call('/api/skills/pdf-tools/toggle', { method: 'POST', body: { profile: 'default' } });
+  assert.equal(res.json.enabled, true);
+  res = await call('/api/skills');
+  assert.equal(res.json.skills.find((entry) => entry.id === 'pdf-tools').enabled, true);
+});
+
+test('skill hidden endpoint edits SKILL.md frontmatter', async () => {
+  const dir = path.join(home, '.config', 'opencode', 'skills', 'frontmatter-toggle');
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, 'SKILL.md');
+  fs.writeFileSync(file, '---\nname: FM\ndescription: x\nmetadata:\n  opencode/autoinvoke: false\n---\n\nSteps\n');
+
+  let res = await call('/api/skills');
+  let skill = res.json.skills.find((entry) => entry.id === 'frontmatter-toggle');
+  assert.equal(skill.autoinvoke, false);
+
+  res = await call('/api/skills/frontmatter-toggle/hidden', { method: 'POST', body: { profile: 'default', hidden: false } });
+  assert.equal(res.status, 200);
+  assert.equal(res.json.hidden, false);
+  assert.equal(res.json.autoinvoke, true);
+  assert.match(fs.readFileSync(file, 'utf8'), /opencode\/autoinvoke: true/);
+  assert.match(fs.readFileSync(file, 'utf8'), /disable-model-invocation: false/);
+  res = await call('/api/skills');
+  skill = res.json.skills.find((entry) => entry.id === 'frontmatter-toggle');
+  assert.equal(skill.autoinvoke, true);
+  assert.equal(skill.enabled, true);
+
+  res = await call('/api/skills/frontmatter-toggle/hidden', { method: 'POST', body: { profile: 'default', hidden: true } });
+  assert.equal(res.status, 200);
+  assert.equal(res.json.hidden, true);
+  assert.match(fs.readFileSync(file, 'utf8'), /disable-model-invocation: true/);
+  assert.match(fs.readFileSync(file, 'utf8'), /opencode\/autoinvoke: false/);
+  res = await call('/api/skills');
+  assert.equal(res.json.skills.find((entry) => entry.id === 'frontmatter-toggle').autoinvoke, false);
+
+  const bad = await call('/api/skills/frontmatter-toggle/hidden', { method: 'POST', body: { profile: 'default', hidden: 'nope' } });
+  assert.equal(bad.status, 400);
+  const missing = await call('/api/skills/nope/hidden', { method: 'POST', body: { profile: 'default', hidden: true } });
+  assert.equal(missing.status, 404);
+});
+
+test('MCP endpoints add, toggle, edit and delete', async () => {
+  let res = await call('/api/mcp', {
+    method: 'POST',
+    body: { profile: 'default', name: 'playwright', config: { type: 'local', command: ['npx', '@playwright/mcp'] } },
+  });
+  assert.equal(res.status, 200);
+  res = await call('/api/mcp');
+  assert.equal(res.json.servers.length, 1);
+  assert.equal(res.json.servers[0].enabled, true);
+
+  res = await call('/api/mcp/playwright/toggle', { method: 'POST', body: { profile: 'default' } });
+  assert.equal(res.json.enabled, false);
+  res = await call('/api/mcp/playwright', { method: 'PUT', body: { profile: 'default', config: { type: 'local', command: ['npx', '@playwright/mcp'], timeout: 5000 } } });
+  assert.equal(res.status, 200);
+  res = await call('/api/mcp');
+  assert.equal(res.json.servers[0].config.timeout, 5000);
+
+  res = await call('/api/mcp/playwright', { method: 'DELETE' });
+  assert.equal(res.status, 200);
+  res = await call('/api/mcp');
+  assert.equal(res.json.servers.length, 0);
+
+  const invalid = await call('/api/mcp', { method: 'POST', body: { name: 'bad', config: { type: 'local' } } });
+  assert.equal(invalid.status, 400);
+});
+
+test('plugin toggle uses v2 plugins directives', async () => {
+  const cfg = await call('/api/config');
+  await call('/api/config', {
+    method: 'PATCH',
+    body: { profile: 'default', expectedRevision: cfg.json.revision, ops: [{ op: 'set', path: ['plugins'], value: ['demo-plugin'] }] },
+  });
+  let res = await call('/api/plugins');
+  assert.equal(res.json.native, true);
+  let plugin = res.json.plugins.find((entry) => entry.id === 'demo-plugin');
+  assert.equal(plugin.enabled, true);
+
+  res = await call('/api/plugins/demo-plugin/toggle', { method: 'POST', body: { profile: 'default' } });
+  assert.equal(res.json.enabled, false);
+  const after = await call('/api/config');
+  assert.deepEqual(after.json.config.plugins, ['demo-plugin', '-demo-plugin']);
+
+  res = await call('/api/plugins/demo-plugin/toggle', { method: 'POST', body: { profile: 'default' } });
+  assert.equal(res.json.enabled, true);
+});
+
+test('memory endpoints edit AGENTS.md globally and per project', async () => {
+  const project = path.join(home, 'code', 'demo');
+  fs.mkdirSync(project, { recursive: true });
+  let res = await call(`/api/memory?project=${encodeURIComponent(project)}`);
+  assert.equal(res.json.global.path, path.join(home, '.config', 'opencode', 'AGENTS.md'));
+  assert.equal(res.json.project.path, path.join(project, 'AGENTS.md'));
+
+  res = await call('/api/memory', { method: 'PUT', body: { profile: 'default', project, scope: 'global', content: '# Global\n' } });
+  assert.equal(res.json.global.content, '# Global\n');
+  res = await call('/api/memory', { method: 'PUT', body: { profile: 'default', project, scope: 'project', content: '# Project\n' } });
+  assert.equal(res.json.project.content, '# Project\n');
+  assert.equal(res.json.files.length, 2);
+});
+
+test('cli.json endpoints round trip and enforce revision', async () => {
+  let res = await call('/api/cli-config');
+  assert.equal(res.json.exists, false);
+  const saved = await call('/api/cli-config', { method: 'PUT', body: { profile: 'default', content: '{"theme":"tokyonight"}', expectedRevision: null } });
+  assert.equal(saved.status, 200);
+  assert.equal(JSON.parse(saved.json.content).theme, 'tokyonight');
+  const conflict = await call('/api/cli-config', { method: 'PUT', body: { profile: 'default', content: '{}', expectedRevision: null } });
+  assert.equal(conflict.status, 409);
+  const invalid = await call('/api/cli-config', { method: 'PUT', body: { profile: 'default', content: '{oops', expectedRevision: saved.json.revision } });
+  assert.equal(invalid.status, 400);
+});
+
+test('profiles: new profiles have config, switching keeps working, delete guards', async () => {
+  let res = await call('/api/profiles', { method: 'POST', body: { name: 'work' } });
+  assert.equal(res.status, 201);
+  res = await call('/api/profiles');
+  assert.equal(res.json.profiles.some((p) => p.name === 'work' && p.hasConfig), true);
+  assert.equal(res.json.desktopActive, 'default');
+  assert.equal(res.json.desktop.profile, 'default');
+
+  const boot = await call('/api/bootstrap');
+  assert.equal(boot.json.desktop.profile, 'default');
+  assert.equal(boot.json.desktop.service.registered, false);
+
+  res = await call('/api/profiles/active', { method: 'POST', body: { name: 'work' } });
+  assert.equal(res.status, 200);
+  const boot2 = await call('/api/bootstrap');
+  assert.equal(boot2.json.activeProfile, 'work');
+  assert.match(boot2.json.activePaths.configDir, /opencode-config[\\/]profiles[\\/]work[\\/]config[\\/]opencode$/);
+  const config = await call('/api/config?profile=work');
+  assert.equal(config.status, 200);
+  assert.equal(config.json.parseError, null);
+
+  const delActive = await call('/api/profiles/work/delete', { method: 'POST', body: {} });
+  assert.equal(delActive.status, 400);
+  await call('/api/profiles/active', { method: 'POST', body: { name: 'default' } });
+  const del = await call('/api/profiles/work/delete', { method: 'POST', body: {} });
+  assert.equal(del.status, 200);
+});
+
+test('effective view reports project overrides and warnings', async () => {
+  const project = path.join(home, 'code', 'override');
+  fs.mkdirSync(project, { recursive: true });
+  fs.writeFileSync(path.join(project, 'opencode.jsonc'), JSON.stringify({ shell: '/project/bash', theme: 'dark' }));
+  const overview = await call(`/api/overview?project=${encodeURIComponent(project)}`);
+  assert.equal(overview.status, 200);
+  assert.equal(overview.json.effective.overriddenKeys.some((item) => item.key === 'shell'), true);
+  assert.equal(overview.json.effective.warnings.some((warning) => warning.includes('theme')), true);
+  assert.equal(overview.json.effective.sources.some((source) => source.kind === 'project'), true);
+});
+
+test('agents: markdown toggle and edit', async () => {
+  const dir = path.join(home, '.config', 'opencode', 'agents');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'review.md'), '---\ndescription: Review code\nmode: subagent\n---\n\nReview carefully.\n');
+  let res = await call('/api/agents');
+  const agent = res.json.agents.find((entry) => entry.id === 'review');
+  assert.equal(agent.disabled, false);
+
+  res = await call('/api/agents/review/toggle', { method: 'POST', body: { profile: 'default' } });
+  assert.equal(res.json.disabled, true);
+  res = await call('/api/agents/review');
+  assert.match(res.json.content, /disabled: true/);
+
+  res = await call('/api/agents/review', { method: 'PUT', body: { profile: 'default', content: res.json.content + '\nExtra line\n' } });
+  assert.equal(res.status, 200);
+  assert.match(fs.readFileSync(path.join(dir, 'review.md'), 'utf8'), /Extra line/);
+});
+
+test('rejects cross-origin mutations and unknown API paths', async () => {
+  const res = await call('/api/profiles/active', {
+    method: 'POST',
+    headers: { Origin: 'https://evil.example' },
+    body: { name: 'default' },
+  });
+  assert.equal(res.status, 403);
+  const missing = await call('/api/nope');
+  assert.equal(missing.status, 404);
+});

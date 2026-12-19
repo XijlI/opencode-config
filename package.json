@@ -1,0 +1,18 @@
+{
+  "name": "opencode-config",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Local GUI for OpenCode v2 native configuration: tools, skills, MCP, memory, and isolated profiles.",
+  "scripts": {
+    "start": "node server.mjs",
+    "launch": "node bin/launch.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "jsonc-parser": "^3.3.1"
+  }
+}

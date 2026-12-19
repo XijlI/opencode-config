@@ -1,0 +1,1620 @@
+const $ = (selector, root = document) => root.querySelector(selector);
+const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
+
+const state = {
+  boot: null,
+  profile: 'default',
+  project: '',
+  page: 'overview',
+  verifyResult: null,
+  desktop: null,
+  activating: null,
+  skillsFilter: 'all',
+  skillsVisibility: 'all',
+  skillsQuery: '',
+};
+
+let routeSeq = 0;
+let renderedPage = null;
+
+const ICONS = {
+  overview: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
+  general: '<line x1="4" y1="7" x2="20" y2="7"/><circle cx="9" cy="7" r="2"/><line x1="4" y1="17" x2="20" y2="17"/><circle cx="15" cy="17" r="2"/>',
+  tools: '<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>',
+  mcp: '<path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a6 6 0 0 1-12 0V8Z"/>',
+  skills: '<path d="m12 3 1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2z"/>',
+  memory: '<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M4 19.5V5a2 2 0 0 1 2-2h14v14H6.5A2.5 2.5 0 0 0 4 19.5Z"/>',
+  agents: '<rect x="4" y="8" width="16" height="12" rx="2"/><path d="M12 4v4"/><circle cx="12" cy="3" r="1"/><path d="M9 14h.01M15 14h.01"/>',
+  plugins: '<path d="M9 3v5H4v4h5v5h4v-5h5V8h-5V3z"/>',
+  raw: '<path d="m8 9-3 3 3 3"/><path d="m16 9 3 3-3 3"/><path d="m13 6-2 12"/>',
+  cli: '<path d="m4 17 6-5-6-5"/><path d="M12 19h8"/>',
+  profiles: '<path d="m12 3 9 5-9 5-9-5 9-5z"/><path d="m3 12 9 5 9-5"/><path d="m3 17 9 5 9-5"/>',
+  copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  trash: '<path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/>',
+  edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>',
+  up: '<path d="m6 15 6-6 6 6"/>',
+  down: '<path d="m6 9 6 6 6-6"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
+};
+
+const TOOLS = [
+  { action: 'read', label: 'Read', description: 'Read files and directory listings.' },
+  { action: 'edit', label: 'Edit / Write / Patch', description: 'Create and modify files.' },
+  { action: 'glob', label: 'Glob', description: 'Find files by path pattern.' },
+  { action: 'grep', label: 'Grep', description: 'Search file contents.' },
+  { action: 'shell', label: 'Shell', description: 'Run commands in the configured shell.' },
+  { action: 'webfetch', label: 'Webfetch', description: 'Fetch a URL as markdown, text, or HTML.' },
+  { action: 'websearch', label: 'Websearch', description: 'Search the web.' },
+  { action: 'skill', label: 'Skill', description: 'Load agent skills (default wildcard; per-skill rules override it).' },
+  { action: 'subagent', label: 'Subagent', description: 'Start child sessions with configured agents.' },
+  { action: 'question', label: 'Question', description: 'Ask you interactive questions.' },
+  { action: 'execute', label: 'Execute (Code Mode)', description: 'Run JavaScript in Code Mode to compose tool calls.' },
+  { action: 'generate_image', label: 'Generate image', description: 'Generate or edit images.' },
+  { action: 'external_directory', label: 'External directory', description: 'Read or edit paths outside the active project.' },
+];
+
+const BASE_RULES = [
+  { action: '*', resource: '*', effect: 'allow' },
+  { action: 'read', resource: '*.env', effect: 'ask' },
+  { action: 'read', resource: '*.env.*', effect: 'ask' },
+  { action: 'read', resource: '*.env.example', effect: 'allow' },
+];
+
+function icon(name) {
+  return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ''}</svg>`;
+}
+
+function esc(value) {
+  return String(value ?? '').replace(/[&<>"']/g, (ch) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  }[ch]));
+}
+
+function fmtBytes(n) {
+  const value = Number(n) || 0;
+  if (value < 1024) return `${value} B`;
+  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
+  return `${(value / 1024 / 1024).toFixed(1)} MB`;
+}
+
+function truncate(text, max = 96) {
+  const value = String(text ?? '');
+  return value.length > max ? `${value.slice(0, max - 1)}…` : value;
+}
+
+function wildcardMatch(pattern, value) {
+  if (typeof pattern !== 'string' || typeof value !== 'string') return false;
+  if (pattern === '*') return true;
+  if (!pattern.includes('*') && !pattern.includes('?')) return pattern === value;
+  const escaped = pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.');
+  return new RegExp(`^${escaped}$`, 's').test(value);
+}
+
+function normalizeRules(rules) {
+  if (!Array.isArray(rules)) return [];
+  return rules
+    .filter((rule) => rule && typeof rule === 'object' && !Array.isArray(rule)
+      && typeof rule.action === 'string' && typeof rule.resource === 'string'
+      && ['allow', 'ask', 'deny'].includes(rule.effect))
+    .map((rule) => ({ ...rule }));
+}
+
+function evaluateRules(rules, action, resource) {
+  let effect = null;
+  for (const rule of [...BASE_RULES, ...normalizeRules(rules)]) {
+    if ((rule.action === action || rule.action === '*') && wildcardMatch(rule.resource, resource)) effect = rule.effect;
+  }
+  return effect ?? 'ask';
+}
+
+function configuredWildcardEffect(rules, action) {
+  let effect = null;
+  for (const rule of normalizeRules(rules)) {
+    if (rule.action === action && rule.resource === '*') effect = rule.effect;
+  }
+  return effect;
+}
+
+function withToolEffect(rules, action, effect) {
+  const current = normalizeRules(rules);
+  const withoutWildcard = current.filter((rule) => !(rule.action === action && rule.resource === '*'));
+  if (effect === 'default') return withoutWildcard;
+  return [...withoutWildcard, { action, resource: '*', effect }];
+}
+
+function effectPill(effect) {
+  const label = effect === 'allow' ? 'Allowed' : effect === 'ask' ? 'Ask' : effect === 'deny' ? 'Denied' : effect;
+  return `<span class="pill ${esc(effect)}">${esc(label)}</span>`;
+}
+
+function statusPill(enabled, enabledLabel = 'Enabled', disabledLabel = 'Disabled') {
+  return `<span class="pill ${enabled ? 'allow' : ''}">${esc(enabled ? enabledLabel : disabledLabel)}</span>`;
+}
+
+function switchHtml(checked, attrs = '', disabled = false) {
+  return `<button class="switch" type="button" role="switch" aria-checked="${checked ? 'true' : 'false'}" ${disabled ? 'disabled' : ''} ${attrs}></button>`;
+}
+
+/* ---------- API ---------- */
+
+function ctxQuery(extra = {}) {
+  const params = new URLSearchParams({ profile: state.profile, project: state.project || '' });
+  for (const [key, value] of Object.entries(extra)) params.set(key, value);
+  return params.toString();
+}
+
+function withCtx(path, extra = {}) {
+  return `${path}${path.includes('?') ? '&' : '?'}${ctxQuery(extra)}`;
+}
+
+async function api(path, options = {}) {
+  const init = { method: options.method || 'GET', headers: {} };
+  if (options.body !== undefined) {
+    init.headers['Content-Type'] = 'application/json';
+    init.body = JSON.stringify(options.body);
+  }
+  const response = await fetch(path, init);
+  let data = null;
+  try { data = await response.json(); } catch { data = null; }
+  if (!response.ok) {
+    const message = data?.error || `Request failed (${response.status})`;
+    const error = new Error(message);
+    error.status = response.status;
+    error.data = data;
+    throw error;
+  }
+  return data;
+}
+
+/* ---------- UI primitives ---------- */
+
+function toast(message, kind = 'ok') {
+  const root = document.getElementById('toasts');
+  const el = document.createElement('div');
+  el.className = `toast ${kind === 'error' ? 'error' : ''}`;
+  el.textContent = message;
+  root.appendChild(el);
+  setTimeout(() => el.remove(), 3800);
+}
+
+function openModal({ title, subtitle = '', body = '', footer = '', wide = false, onMount }) {
+  const dialog = document.createElement('dialog');
+  dialog.className = `modal ${wide ? 'wide' : ''}`;
+  dialog.innerHTML = `
+    <div class="modal-wrap">
+      <div class="modal-head">
+        <div>
+          <h2>${esc(title)}</h2>
+          ${subtitle ? `<p>${esc(subtitle)}</p>` : ''}
+        </div>
+        <button class="btn ghost icon sm" type="button" data-close aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">${body}</div>
+      <div class="modal-foot">${footer}</div>
+    </div>`;
+  document.body.appendChild(dialog);
+  const close = () => { if (dialog.open) dialog.close(); };
+  dialog.addEventListener('close', () => dialog.remove());
+  dialog.addEventListener('click', (event) => {
+    if (event.target === dialog || event.target.closest('[data-close]')) close();
+  });
+  dialog.showModal();
+  onMount?.(dialog, close);
+  return dialog;
+}
+
+function confirmDialog({ title, message, confirmLabel = 'Confirm', danger = false }) {
+  return new Promise((resolve) => {
+    let answered = false;
+    const dialog = openModal({
+      title,
+      body: `<p style="margin:0">${esc(message)}</p>`,
+      footer: `<button class="btn" type="button" data-cancel>Cancel</button>
+               <button class="btn ${danger ? 'danger' : 'primary'}" type="button" data-confirm>${esc(confirmLabel)}</button>`,
+      onMount: (dlg, close) => {
+        dlg.addEventListener('close', () => { if (!answered) resolve(false); });
+        $('[data-cancel]', dlg).addEventListener('click', close);
+        $('[data-confirm]', dlg).addEventListener('click', () => {
+          answered = true;
+          resolve(true);
+          close();
+        });
+      },
+    });
+    void dialog;
+  });
+}
+
+function applyStoredTheme() {
+  const stored = localStorage.getItem('oc-theme');
+  if (stored === 'light' || stored === 'dark') document.documentElement.dataset.theme = stored;
+}
+
+function currentTheme() {
+  return document.documentElement.dataset.theme || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+}
+
+function pageHead(title, subtitle, actions = '') {
+  return `<div class="page-head">
+    <div>
+      <h1>${esc(title)}</h1>
+      ${subtitle ? `<p>${subtitle}</p>` : ''}
+    </div>
+    ${actions ? `<div class="actions">${actions}</div>` : ''}
+  </div>`;
+}
+
+function skeleton() {
+  return `<div class="stack"><div class="skeleton" style="height:52px"></div><div class="skeleton"></div><div class="skeleton"></div></div>`;
+}
+
+/* ---------- Shell ---------- */
+
+const NAV_GROUPS = [
+  { label: 'Manage', items: [
+    ['overview', 'Overview'], ['general', 'General'], ['tools', 'Tools & permissions'], ['mcp', 'MCP'],
+    ['skills', 'Skills'], ['memory', 'Memory'],
+  ] },
+  { label: 'Configure', items: [
+    ['agents', 'Agents'], ['plugins', 'Plugins'], ['raw', 'Raw config'], ['cli', 'v2 CLI'],
+  ] },
+  { label: 'System', items: [['profiles', 'Profiles']] },
+];
+
+function desktopControlsHtml() {
+  const desktop = state.desktop;
+  const activeProfile = desktop?.profile || null;
+  const isActive = activeProfile === state.profile;
+  const reachable = desktop?.service?.reachable;
+  const title = desktop?.service?.url
+    ? `Background service ${desktop.service.url}${reachable ? ' (running)' : ' (not answering)'}`
+    : 'OpenCode background service is not registered';
+  if (desktop?.custom) {
+    return `<span class="pill ask" title="${esc(title)}">Desktop: custom env</span>
+      <button class="btn sm primary" type="button" data-activate-desktop="${esc(state.profile)}" data-label="Use for Desktop" title="Restart the OpenCode background service with this profile">Use for Desktop</button>`;
+  }
+  if (isActive) {
+    return `<span class="pill allow" title="${esc(title)}">Desktop active</span>`;
+  }
+  return `<span class="pill" title="${esc(title)}">Desktop: ${esc(activeProfile || 'unknown')}${reachable ? ' · up' : ''}</span>
+    <button class="btn sm primary" type="button" data-activate-desktop="${esc(state.profile)}" data-label="Use for Desktop" title="Restart the OpenCode background service with this profile">Use for Desktop</button>`;
+}
+
+async function activateDesktopProfile(name, clickedButton) {
+  if (state.activating) return;
+  state.activating = name;
+  const buttons = $$('[data-activate-desktop]');
+  const labels = new Map(buttons.map((button) => [button, button.dataset.label || button.textContent]));
+  for (const button of buttons) {
+    button.disabled = true;
+    if (button === clickedButton) button.textContent = 'Activating…';
+  }
+  try {
+    const result = await api('/api/profiles/activate', { method: 'POST', body: { name } });
+    state.profile = name;
+    state.desktop = result.desktop;
+    toast(result.alreadyActive
+      ? `Reloaded OpenCode service for profile "${name}"`
+      : `Activated "${name}" for OpenCode Desktop. If Desktop still shows the old profile, reload its window (Ctrl+R).`);
+    await reloadShell();
+    await route();
+  } catch (error) {
+    toast(error.message, 'error');
+    for (const [button, label] of labels) {
+      button.disabled = false;
+      button.textContent = label;
+    }
+  } finally {
+    state.activating = null;
+  }
+}
+
+function renderShell() {
+  const boot = state.boot || {};
+  const profiles = boot.profiles || [];
+  state.desktop = boot.desktop || state.desktop;
+  const nav = NAV_GROUPS.map((group) => `
+    <div class="nav-group">
+      <div class="nav-label">${esc(group.label)}</div>
+      ${group.items.map(([page, label]) => `
+        <a class="nav-item ${state.page === page ? 'active' : ''}" href="#/${page}" data-page="${page}">
+          ${icon(page)}<span>${esc(label)}</span>
+        </a>`).join('')}
+    </div>`).join('');
+
+  const profileOptions = profiles.map((profile) => `
+    <option value="${esc(profile.name)}" ${profile.name === state.profile ? 'selected' : ''}>
+      ${esc(profile.name)}${profile.isolated ? '' : ' (real paths)'}
+    </option>`).join('');
+
+  $('#app').innerHTML = `
+    <div class="app">
+      <aside class="sidebar">
+        <div class="brand">
+          <div class="brand-mark">oc</div>
+          <div>
+            <div class="brand-name">OpenCode Config</div>
+            <div class="brand-sub">local workbench</div>
+          </div>
+        </div>
+        <nav class="nav">${nav}</nav>
+        <div class="sidebar-foot">
+          OpenCode <span class="mono">${esc(boot.opencodeVersion || 'not found')}</span><br>
+          App v${esc(boot.appVersion || '0.1.0')} · localhost only
+        </div>
+      </aside>
+      <div class="main-col">
+        <header class="topbar">
+          <label class="topbar-label" for="profile-select" title="The profile this GUI is editing">Editing</label>
+          <select id="profile-select" class="profile-select">${profileOptions}</select>
+          <span class="gap-row">${desktopControlsHtml()}</span>
+          <label class="topbar-label" for="project-input">Project</label>
+          <input id="project-input" class="project-input" type="text" spellcheck="false"
+            placeholder="C:\\path\\to\\project (optional)" value="${esc(state.project)}" />
+          <button id="project-set" class="btn sm" type="button">Set</button>
+          <span class="grow"></span>
+          <button id="theme-toggle" class="btn ghost icon" type="button" title="Toggle light / dark" aria-label="Toggle theme">${icon('sun')}</button>
+        </header>
+        <main class="content" id="content"></main>
+      </div>
+    </div>`;
+
+  $('#profile-select').addEventListener('change', async (event) => {
+    const name = event.target.value;
+    try {
+      await api('/api/profiles/active', { method: 'POST', body: { name } });
+      state.profile = name;
+      await reloadShell();
+      await route();
+      toast(`Editing profile "${name}"`);
+    } catch (error) {
+      toast(error.message, 'error');
+    }
+  });
+
+  const applyProject = async () => {
+    const value = $('#project-input').value.trim();
+    try {
+      const result = await api('/api/project', { method: 'POST', body: { projectDir: value } });
+      state.project = result.projectDir || '';
+      $('#project-input').value = state.project;
+      toast(state.project ? 'Project path set' : 'Project path cleared');
+      route();
+    } catch (error) {
+      toast(error.message, 'error');
+    }
+  };
+  $('#project-set').addEventListener('click', applyProject);
+  $('#project-input').addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') { event.preventDefault(); applyProject(); }
+  });
+  $('#theme-toggle').addEventListener('click', () => {
+    const next = currentTheme() === 'dark' ? 'light' : 'dark';
+    document.documentElement.dataset.theme = next;
+    localStorage.setItem('oc-theme', next);
+  });
+}
+
+async function reloadShell() {
+  const boot = await api(`/api/bootstrap?project=${encodeURIComponent(state.project)}`);
+  state.boot = boot;
+  state.profile = boot.activeProfile;
+  state.project = boot.projectDir || '';
+  state.desktop = boot.desktop || null;
+  renderShell();
+}
+
+async function route() {
+  const page = (location.hash.replace(/^#\/?/, '') || 'overview').split('?')[0];
+  const target = PAGES[page] ? page : 'overview';
+  const samePage = renderedPage === target;
+  const savedScroll = samePage ? window.scrollY : 0;
+  state.page = target;
+  $$('.nav-item').forEach((link) => link.classList.toggle('active', link.dataset.page === target));
+  const content = $('#content');
+  if (!content) return;
+  const seq = ++routeSeq;
+  // Keep the current page visible while refreshing in place so scroll position never jumps.
+  if (!samePage) content.innerHTML = skeleton();
+  try {
+    const data = await PAGES[target].load();
+    if (seq !== routeSeq) return;
+    content.innerHTML = PAGES[target].render(data);
+    PAGES[target].bind?.(data);
+    renderedPage = target;
+    if (samePage) {
+      window.scrollTo(0, savedScroll);
+      requestAnimationFrame(() => {
+        if (seq === routeSeq) window.scrollTo(0, savedScroll);
+      });
+    } else {
+      window.scrollTo(0, 0);
+    }
+  } catch (error) {
+    if (seq !== routeSeq) return;
+    content.innerHTML = `<div class="note danger"><strong>Could not load this page.</strong><br>${esc(error.message)}</div>`;
+  }
+}
+
+/* ---------- Pages ---------- */
+
+const PAGES = {};
+
+/* Overview */
+PAGES.overview = {
+  async load() {
+    return api(withCtx('/api/overview'));
+  },
+  render(data) {
+    const c = data.counts;
+    const stat = (num, sub, label) => `<div class="card stat"><div class="num">${num}${sub ? `<small> / ${sub}</small>` : ''}</div><div class="lbl">${esc(label)}</div></div>`;
+    const sources = data.effective.sources || [];
+    const stack = sources.length ? sources.map((source, index) => {
+      const isTop = index === sources.length - 1;
+      return `<div class="stack-item ${isTop ? 'top' : ''}">
+        <div class="stack-num">${index + 1}</div>
+        <div>
+          <div class="stack-title">${esc(source.label)}
+            <span class="pill outline">${esc(source.kind)}</span>
+            ${source.exists ? `<span class="pill">${source.keys ?? 0} keys</span>` : '<span class="pill">not present</span>'}
+          </div>
+          <div class="path muted">${esc(source.path || '')}</div>
+          ${source.error ? `<div class="tiny splash-warn">${esc(source.error)}</div>` : ''}
+        </div>
+        <div class="tiny muted">${isTop ? 'highest' : index === 0 ? 'lowest' : ''}</div>
+      </div>`;
+    }).join('') : `<div class="empty"><strong>No config files yet</strong>Use General or Raw config to create the global file.</div>`;
+
+    const otherFiles = [
+      ['cli.json', data.effective.cliJson],
+      ['tui.json', data.effective.tuiJson],
+      ['service.json', data.effective.serviceJson],
+    ].map(([name, info]) => `<div class="stack-item">
+        <div class="stack-num">·</div>
+        <div><div class="stack-title">${esc(name)} ${info?.exists ? '<span class="pill allow">present</span>' : '<span class="pill">not present</span>'}</div>
+        <div class="path muted">${esc(info?.path || '')}</div></div><div></div>
+      </div>`).join('');
+
+    const warnings = data.effective.warnings || [];
+    const warningBlock = warnings.length
+      ? `<div class="note warn"><strong>Things OpenCode v2 ignores or warns about</strong><ul>${warnings.map((w) => `<li>${esc(w)}</li>`).join('')}</ul></div>`
+      : `<div class="note"><strong>Config looks clean.</strong> No legacy keys or parse errors detected in the merged config.</div>`;
+
+    const overridden = data.effective.overriddenKeys || [];
+    const overriddenBlock = overridden.length ? `
+      <div class="card">
+        <div class="card-head"><div><h2>Overridden global keys</h2><p>Project or system config is winning over your global file.</p></div></div>
+        <div class="card-body stack" style="gap:6px">
+          ${overridden.map((item) => `<div class="gap-row"><span class="path-chip">${esc(item.key)}</span><span class="tiny muted">overridden by ${esc(item.by)}</span></div>`).join('')}
+        </div>
+      </div>` : '';
+
+    const desktop = data.desktop || state.desktop || {};
+    const desktopName = desktop.custom ? 'custom env' : (desktop.profile || 'default');
+    const servicePill = desktop.service?.reachable
+      ? `<span class="pill allow">running</span>`
+      : `<span class="pill">stopped</span>`;
+    const desktopMismatch = !desktop.custom && desktop.profile && desktop.profile !== data.profile
+      ? `<div class="note warn"><strong>OpenCode Desktop is using profile "${esc(desktop.profile)}".</strong> You are editing "${esc(data.profile)}".
+          <button class="btn sm primary" type="button" data-activate-desktop="${esc(data.profile)}" data-label="Activate for Desktop" style="margin-left:8px">Activate for Desktop</button></div>`
+      : '';
+
+    return `
+      ${pageHead('Overview', `What OpenCode v2 reads for profile <strong>${esc(data.profile)}</strong>${data.paths.isolated ? ' (isolated XDG root)' : ' (real user paths)'}.`, `
+        <a class="btn" href="#/raw">Edit raw config</a>
+        <button class="btn primary" id="verify-btn" type="button">Verify with OpenCode</button>`)}
+      <div class="grid cols-4 mb">
+        ${stat(c.skillsEnabled, c.skills, 'Skills enabled')}
+        ${stat(c.mcpEnabled, c.mcp, 'MCP servers enabled')}
+        ${stat(c.agentsEnabled, c.agents, 'Agents enabled')}
+        ${stat(c.pluginsEnabled, c.plugins, 'Plugins enabled')}
+      </div>
+      <div class="grid main-side">
+        <div class="stack">
+          <div class="card">
+            <div class="card-head"><div><h2>Config stack</h2><p>Lowest to highest precedence. Later files override earlier ones for conflicting keys.</p></div></div>
+            <div class="card-body" style="padding-top:8px">${stack}</div>
+          </div>
+          <div class="card">
+            <div class="card-head"><div><h2>Other files in the config directory</h2><p>v2 keeps terminal and service settings separate from opencode.json(c).</p></div></div>
+            <div class="card-body" style="padding-top:8px">${otherFiles}</div>
+          </div>
+        </div>
+        <div class="stack">
+          ${desktopMismatch}
+          ${warningBlock}
+          ${overriddenBlock}
+          <div class="card">
+            <div class="card-head"><div><h2>Editing target</h2><p>The file GUI controls modify.</p></div></div>
+            <div class="card-body">
+              <dl class="kv">
+                <dt>Global config</dt><dd class="path">${esc(data.config.file)}</dd>
+                <dt>Config dir</dt><dd class="path">${esc(data.paths.configDir)}</dd>
+                <dt>Data dir</dt><dd class="path">${esc(data.paths.dataDir)}</dd>
+                <dt>OpenCode</dt><dd>${esc(data.opencodeVersion || 'not found on PATH')}</dd>
+                <dt>Desktop profile</dt><dd>${esc(desktopName)} ${servicePill}</dd>
+                <dt>Project</dt><dd class="path">${esc(state.project || 'not set')}</dd>
+              </dl>
+            </div>
+          </div>
+          <div id="verify-result"></div>
+        </div>
+      </div>`;
+  },
+  bind(data) {
+    const btn = $('#verify-btn');
+    btn?.addEventListener('click', async () => {
+      btn.disabled = true;
+      btn.textContent = 'Verifying…';
+      const box = $('#verify-result');
+      try {
+        const result = await api('/api/verify', { method: 'POST', body: { profile: state.profile, project: state.project } });
+        if (!result.ok) {
+          box.innerHTML = `<div class="note danger"><strong>OpenCode check failed</strong><pre class="path" style="white-space:pre-wrap;margin:6px 0 0">${esc(result.error)}</pre></div>`;
+        } else {
+          const rows = result.sources.map((source) => `<div class="stack-item">
+            <div class="stack-num">${source.isDirectory ? '·' : '✓'}</div>
+            <div><div class="stack-title">${source.isDirectory ? 'Directory' : 'Document'} ${source.keys.length ? `<span class="pill">${source.keys.length} keys</span>` : ''}</div>
+            <div class="path muted">${esc(source.path)}</div>
+            ${source.keys.length ? `<div class="tiny muted">${esc(source.keys.join(', '))}</div>` : ''}</div><div></div>
+          </div>`).join('');
+          box.innerHTML = `<div class="card">
+            <div class="card-head"><div><h2>OpenCode resolved</h2><p>Reported by <span class="mono">opencode --standalone debug config</span>.</p></div></div>
+            <div class="card-body" style="padding-top:8px">${rows || '<div class="muted small">No config documents reported.</div>'}</div>
+          </div>`;
+        }
+      } catch (error) {
+        box.innerHTML = `<div class="note danger"><strong>Check failed</strong><br>${esc(error.message)}</div>`;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Verify with OpenCode';
+      }
+    });
+  },
+};
+
+/* General */
+PAGES.general = {
+  async load() { return api(withCtx('/api/config')); },
+  render(data) {
+    const c = data.parsed || {};
+    const input = (name, label, value, placeholder = '', hint = '', mono = true) => `
+      <div class="field">
+        <label for="f-${name}">${esc(label)}</label>
+        <input id="f-${name}" data-field="${name}" class="${mono ? 'mono' : ''}" type="text" spellcheck="false"
+          value="${esc(value ?? '')}" placeholder="${esc(placeholder)}" />
+        ${hint ? `<span class="hint">${hint}</span>` : ''}
+      </div>`;
+    const select = (name, label, value, options, hint = '') => `
+      <div class="field">
+        <label for="f-${name}">${esc(label)}</label>
+        <select id="f-${name}" data-field="${name}">
+          ${options.map(([val, text]) => `<option value="${esc(val)}" ${String(value ?? '') === String(val) ? 'selected' : ''}>${esc(text)}</option>`).join('')}
+        </select>
+        ${hint ? `<span class="hint">${hint}</span>` : ''}
+      </div>`;
+
+    return `
+      ${pageHead('General', `Core behavior in <span class="path">${esc(data.file)}</span>.`, '<a class="btn" href="#/raw">Open raw config</a>')}
+      <form id="general-form" class="stack">
+        <div class="card">
+          <div class="card-head"><div><h2>General settings</h2><p>Empty fields remove the key so OpenCode falls back to its default.</p></div></div>
+          <div class="card-body">
+            <div class="field-row">
+              ${input('shell', 'Default shell', c.shell, 'C:/Program Files/Git/bin/bash.exe', 'Used by the terminal and the <span class="mono">shell</span> tool.', true)}
+              ${input('default_agent', 'Default agent', c.default_agent, 'e.g. build', '', true)}
+              ${input('model', 'Default model', c.model, 'provider/model', '', true)}
+              ${input('small_model', 'Small model', c.small_model, 'provider/model', 'Deprecated in OpenCode v2.', true)}
+              ${input('username', 'Username', c.username, 'Your name', '', false)}
+              ${select('share', 'Share mode', c.share, [['', 'Not set (manual)'], ['manual', 'manual'], ['auto', 'auto'], ['disabled', 'disabled']])}
+              ${select('update', 'Update checks', c.update, [['', 'Not set (notify default)'], ['notify', 'notify — show a notice'], ['auto', 'auto — install automatically'], ['disable', 'disable — never check']], 'Replaces legacy <span class="mono">autoupdate</span>.')}
+              ${select('snapshots', 'Snapshots', c.snapshots === undefined ? '' : String(c.snapshots), [['', 'Not set (enabled by default)'], ['true', 'Enabled'], ['false', 'Disabled']], 'Replaces legacy <span class="mono">snapshot</span>.')}
+            </div>
+            <div class="note mt">Terminal theme, keybinds and TUI plugins live in <span class="mono">cli.json</span> for OpenCode v2. Edit them in <a href="#/cli">v2 CLI</a>; a <span class="mono">theme</span> key in opencode.json is ignored.</div>
+          </div>
+          <div class="card-foot">
+            <button class="btn" type="button" id="general-reset">Reset</button>
+            <button class="btn primary" type="submit">Save changes</button>
+          </div>
+        </div>
+      </form>`;
+  },
+  bind(data) {
+    const c = data.parsed || {};
+    $('#general-reset')?.addEventListener('click', () => route());
+    $('#general-form')?.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const ops = [];
+      const textFields = ['shell', 'default_agent', 'model', 'small_model', 'username'];
+      for (const key of textFields) {
+        const el = $(`#f-${key}`);
+        if (!el) continue;
+        const value = el.value.trim();
+        const current = typeof c[key] === 'string' ? c[key] : undefined;
+        if (value === (current ?? '')) continue;
+        ops.push(value ? { op: 'set', path: [key], value } : { op: 'remove', path: [key] });
+      }
+      for (const key of ['share', 'update']) {
+        const el = $(`#f-${key}`);
+        const value = el.value;
+        const current = typeof c[key] === 'string' ? c[key] : '';
+        if (value === current) continue;
+        ops.push(value ? { op: 'set', path: [key], value } : { op: 'remove', path: [key] });
+      }
+      const snapEl = $('#f-snapshots');
+      if (snapEl) {
+        const value = snapEl.value;
+        const current = c.snapshots === undefined ? '' : String(c.snapshots);
+        if (value !== current) {
+          ops.push(value === '' ? { op: 'remove', path: ['snapshots'] } : { op: 'set', path: ['snapshots'], value: value === 'true' });
+        }
+      }
+      if (!ops.length) { toast('Nothing changed'); return; }
+      const submit = $('button[type="submit"]', $('#general-form'));
+      submit.disabled = true;
+      try {
+        await api('/api/config', { method: 'PATCH', body: { profile: state.profile, expectedRevision: data.revision, ops } });
+        toast('Settings saved');
+        await route();
+      } catch (error) {
+        toast(error.message, 'error');
+      } finally {
+        submit.disabled = false;
+      }
+    });
+  },
+};
+
+/* Tools & permissions */
+PAGES.tools = {
+  async load() { return api(withCtx('/api/config')); },
+  render(data) {
+    const rules = normalizeRules(data.parsed?.permissions);
+    const legacyNote = data.parsed?.permission !== undefined
+      ? `<div class="note warn mb"><strong>Legacy <span class="mono">permission</span> key detected.</strong> OpenCode v2 ignores it and uses the ordered <span class="mono">permissions</span> array edited below. Remove the old key in Raw config when you are done.</div>`
+      : '';
+    const toolRows = TOOLS.map((tool) => {
+      const explicit = configuredWildcardEffect(rules, tool.action) || 'default';
+      const effective = evaluateRules(rules, tool.action, '*');
+      const seg = ['default', 'allow', 'ask', 'deny'].map((choice) => {
+        const label = choice === 'default' ? 'Default' : choice[0].toUpperCase() + choice.slice(1);
+        return `<button type="button" class="${choice === explicit ? `sel-${choice}` : ''}" data-tool-effect="${esc(tool.action)}" data-effect="${choice}" title="${choice === 'default' ? 'Remove wildcard rule; use OpenCode defaults' : `Set wildcard rule to ${choice}`}">${label}</button>`;
+      }).join('');
+      return `<div class="row">
+        <div class="row-main">
+          <div class="row-title">${esc(tool.label)} <span class="path-chip">${esc(tool.action)}</span> ${effectPill(effective)}</div>
+          <div class="row-desc">${esc(tool.description)}</div>
+        </div>
+        <div class="row-side"><div class="segmented" role="group" aria-label="${esc(tool.label)} access">${seg}</div></div>
+      </div>`;
+    }).join('');
+    return `
+      ${pageHead('Tools & permissions', 'Control which tools agents may use. Changes write ordered OpenCode v2 <span class="mono">permissions</span> rules — the last matching rule wins.', '<a class="btn" href="#/raw">Open raw config</a>')}
+      ${legacyNote}
+      <div class="stack">
+        <div class="card">
+          <div class="card-head"><div><h2>Tool access</h2><p>Allow runs without prompting, Ask asks you first, Deny blocks the tool. Default removes the wildcard rule and uses OpenCode defaults (normally allow; <span class="mono">*.env</span> reads ask).</p></div></div>
+          <div class="rows" style="margin-top:10px">${toolRows}</div>
+        </div>
+        <div class="card">
+          <div class="card-head">
+            <div><h2>Ordered permission rules</h2><p>Rules run top to bottom; the last matching rule wins. Use <span class="mono">*</span> and <span class="mono">?</span> wildcards in resources.</p></div>
+            <button class="btn sm" type="button" id="add-rule">${icon('plus')} Add rule</button>
+          </div>
+          <div id="rules-editor"></div>
+        </div>
+      </div>`;
+  },
+  bind(data) {
+    let rules = normalizeRules(data.parsed?.permissions);
+
+    const saveRules = async (nextRules, successMessage = 'Permissions saved') => {
+      try {
+        await api('/api/config', {
+          method: 'PATCH',
+          body: { profile: state.profile, expectedRevision: data.revision, ops: [{ op: 'set', path: ['permissions'], value: nextRules }] },
+        });
+        rules = nextRules;
+        data.revision = (await api(withCtx('/api/config'))).revision;
+        toast(successMessage);
+        renderRules();
+        renderToolStates();
+      } catch (error) {
+        toast(error.message, 'error');
+      }
+    };
+
+    const renderToolStates = () => {
+      for (const tool of TOOLS) {
+        const explicit = configuredWildcardEffect(rules, tool.action) || 'default';
+        const effective = evaluateRules(rules, tool.action, '*');
+        const row = $(`[data-tool-effect="${tool.action}"]`)?.closest('.row');
+        if (!row) continue;
+        $$('.segmented button', row).forEach((button) => {
+          button.className = button.dataset.effect === explicit ? `sel-${button.dataset.effect}` : '';
+        });
+        const pill = $('.row-title .pill', row);
+        if (pill) {
+          pill.className = `pill ${effective}`;
+          pill.textContent = effective === 'allow' ? 'Allowed' : effective === 'ask' ? 'Ask' : 'Denied';
+        }
+      }
+    };
+
+    const renderRules = () => {
+      const host = $('#rules-editor');
+      if (!host) return;
+      const rows = rules.map((rule, index) => `
+        <div class="rule-row" data-rule-index="${index}">
+          <div class="ord">${index + 1}</div>
+          <input type="text" list="tool-actions" data-rule-field="action" value="${esc(rule.action)}" aria-label="Action ${index + 1}" spellcheck="false" />
+          <input type="text" data-rule-field="resource" value="${esc(rule.resource)}" aria-label="Resource ${index + 1}" spellcheck="false" />
+          <select data-rule-field="effect" aria-label="Effect ${index + 1}">
+            ${['allow', 'ask', 'deny'].map((effect) => `<option value="${effect}" ${rule.effect === effect ? 'selected' : ''}>${effect}</option>`).join('')}
+          </select>
+          <div class="rule-actions">
+            <button class="btn ghost icon sm" type="button" data-rule-move="-1" data-index="${index}" title="Move up" aria-label="Move rule ${index + 1} up" ${index === 0 ? 'disabled' : ''}>${icon('up')}</button>
+            <button class="btn ghost icon sm" type="button" data-rule-move="1" data-index="${index}" title="Move down" aria-label="Move rule ${index + 1} down" ${index === rules.length - 1 ? 'disabled' : ''}>${icon('down')}</button>
+            <button class="btn ghost icon sm" type="button" data-rule-remove="${index}" title="Remove" aria-label="Remove rule ${index + 1}">${icon('trash')}</button>
+          </div>
+        </div>`).join('');
+      host.innerHTML = `
+        <div class="rule-row head">
+          <div class="ord">#</div><div>Action</div><div>Resource</div><div>Effect</div><div></div>
+        </div>
+        <datalist id="tool-actions">${TOOLS.map((tool) => `<option value="${tool.action}"></option>`).join('')}</datalist>
+        ${rules.length ? rows : '<div class="empty"><strong>No rules yet</strong>OpenCode defaults apply. Add a rule to override a tool, skill, or MCP action.</div>'}
+        <div class="card-foot" style="border-top:1px solid var(--line)">
+          <span class="tiny muted" style="margin-right:auto">Unsaved edits are local until you save.</span>
+          <button class="btn" type="button" id="rules-reload">Reload</button>
+          <button class="btn primary" type="button" id="rules-save">Save rules</button>
+        </div>`;
+
+      $$('.rule-row[data-rule-index]', host).forEach((row) => {
+        const index = Number(row.dataset.ruleIndex);
+        $$('[data-rule-field]', row).forEach((input) => {
+          input.addEventListener('input', () => {
+            rules[index] = { ...rules[index], [input.dataset.ruleField]: input.value };
+          });
+          input.addEventListener('change', () => {
+            rules[index] = { ...rules[index], [input.dataset.ruleField]: input.value };
+          });
+        });
+      });
+      $$('[data-rule-move]', host).forEach((button) => {
+        button.addEventListener('click', () => {
+          const index = Number(button.dataset.index);
+          const swap = index + Number(button.dataset.ruleMove);
+          if (swap < 0 || swap >= rules.length) return;
+          [rules[index], rules[swap]] = [rules[swap], rules[index]];
+          renderRules();
+        });
+      });
+      $$('[data-rule-remove]', host).forEach((button) => {
+        button.addEventListener('click', () => {
+          rules.splice(Number(button.dataset.ruleRemove), 1);
+          renderRules();
+        });
+      });
+      $('#rules-save', host)?.addEventListener('click', () => {
+        const cleaned = normalizeRules(rules);
+        rules = cleaned;
+        saveRules(cleaned, 'Permission rules saved');
+      });
+      $('#rules-reload', host)?.addEventListener('click', () => route());
+    };
+
+    renderRules();
+
+    $$('[data-tool-effect]').forEach((button) => {
+      button.addEventListener('click', () => {
+        const action = button.dataset.toolEffect;
+        const effect = button.dataset.effect;
+        const next = withToolEffect(rules, action, effect);
+        saveRules(next, effect === 'default' ? `Cleared wildcard rule for ${action}` : `${action}: ${effect}`);
+      });
+    });
+
+    $('#add-rule')?.addEventListener('click', () => {
+      rules = [...rules, { action: 'read', resource: '*', effect: 'ask' }];
+      renderRules();
+    });
+  },
+};
+
+/* MCP */
+PAGES.mcp = {
+  async load() { return api(withCtx('/api/mcp')); },
+  render(data) {
+    const servers = data.servers || [];
+    const legacyNote = !data.native && servers.length
+      ? `<div class="note warn mb"><strong>Legacy MCP map detected.</strong> Toggling will write the v1 <span class="mono">enabled</span> field. OpenCode v2 expects <span class="mono">mcp.servers</span> with <span class="mono">disabled</span>.</div>` : '';
+    const cards = servers.map((server) => {
+      const cfg = server.config || {};
+      const summary = Array.isArray(cfg.command) ? cfg.command.join(' ') : (cfg.url || '');
+      const envCount = cfg.environment ? Object.keys(cfg.environment).length : (cfg.env ? Object.keys(cfg.env).length : 0);
+      return `<div class="card">
+        <div class="card-head">
+          <div><h2>${esc(server.name)}</h2>
+            <p class="gap-row" style="margin-top:6px">
+              ${statusPill(server.enabled)}
+              <span class="pill outline">${esc(cfg.type || 'unknown')}</span>
+              ${cfg.codemode === false ? '<span class="pill">direct tools</span>' : ''}
+            </p>
+          </div>
+          ${switchHtml(server.enabled, `data-toggle-mcp="${esc(server.name)}"`)}
+        </div>
+        <div class="card-body">
+          <div class="path" title="${esc(summary)}" style="overflow-wrap:anywhere">${esc(truncate(summary, 160) || 'No command or URL')}</div>
+          <div class="tiny muted mt">
+            ${cfg.timeout ? `timeout ${esc(cfg.timeout)} ms · ` : ''}${envCount ? `${envCount} env var${envCount === 1 ? '' : 's'} · ` : ''}${Object.hasOwn(cfg, 'disabled') ? 'disabled field' : 'enabled field'}
+          </div>
+        </div>
+        <div class="card-foot">
+          <button class="btn sm" type="button" data-edit-mcp="${esc(server.name)}">${icon('edit')} Edit</button>
+          <button class="btn sm danger" type="button" data-delete-mcp="${esc(server.name)}">${icon('trash')} Delete</button>
+        </div>
+      </div>`;
+    }).join('');
+
+    return `
+      ${pageHead('MCP servers', `Edit <span class="mono">mcp.servers</span> in the active global config. Toggling writes <span class="mono">disabled</span>.`, `<button class="btn primary" type="button" id="add-mcp">${icon('plus')} Add server</button>`)}
+      ${legacyNote}
+      ${servers.length ? `<div class="grid cards">${cards}</div>` : `<div class="card"><div class="empty"><strong>No MCP servers configured</strong>Add a local command or a remote URL. Project-level MCP servers still apply when you launch OpenCode in a project.</div></div>`}`;
+  },
+  bind(data) {
+    const byName = Object.fromEntries((data.servers || []).map((server) => [server.name, server]));
+    const openEditor = (existing) => {
+      const cfg = existing?.config || {};
+      const exe = Array.isArray(cfg.command) ? cfg.command[0] || '' : '';
+      const args = Array.isArray(cfg.command) ? cfg.command.slice(1).join(' ') : '';
+      const envText = cfg.environment ? Object.entries(cfg.environment).map(([k, v]) => `${k}=${v}`).join('\n')
+        : cfg.env ? Object.entries(cfg.env).map(([k, v]) => `${k}=${v}`).join('\n') : '';
+      openModal({
+        title: existing ? `Edit ${existing.name}` : 'Add MCP server',
+        subtitle: 'Local servers run a command. Remote servers connect to a URL.',
+        body: `
+          <div class="field-row">
+            <div class="field"><label for="mcp-name">Name</label>
+              <input id="mcp-name" class="mono" type="text" spellcheck="false" value="${esc(existing?.name || '')}" ${existing ? 'disabled' : ''} placeholder="playwright" /></div>
+            <div class="field"><label for="mcp-type">Type</label>
+              <select id="mcp-type">
+                <option value="local" ${cfg.type !== 'remote' ? 'selected' : ''}>local (command)</option>
+                <option value="remote" ${cfg.type === 'remote' ? 'selected' : ''}>remote (url)</option>
+              </select></div>
+          </div>
+          <div id="mcp-local-fields" class="stack" style="gap:12px">
+            <div class="field"><label for="mcp-exe">Command executable</label>
+              <input id="mcp-exe" class="mono" type="text" spellcheck="false" value="${esc(exe)}" placeholder="npx" /></div>
+            <div class="field"><label for="mcp-args">Arguments</label>
+              <input id="mcp-args" class="mono" type="text" spellcheck="false" value="${esc(args)}" placeholder="-y @playwright/mcp@latest" />
+              <span class="hint">Space separated. Use quotes for arguments containing spaces.</span></div>
+            <div class="field"><label for="mcp-env">Environment variables</label>
+              <textarea id="mcp-env" class="mono" rows="3" spellcheck="false" placeholder="KEY=value">${esc(envText)}</textarea>
+              <span class="hint">One KEY=value per line.</span></div>
+          </div>
+          <div id="mcp-remote-fields" class="stack" style="gap:12px">
+            <div class="field"><label for="mcp-url">URL</label>
+              <input id="mcp-url" class="mono" type="text" spellcheck="false" value="${esc(cfg.url || '')}" placeholder="https://example.com/mcp" /></div>
+          </div>
+          <div class="field-row">
+            <div class="field"><label for="mcp-timeout">Timeout (ms)</label>
+              <input id="mcp-timeout" class="mono" type="number" min="1" value="${esc(cfg.timeout ?? '')}" placeholder="optional" /></div>
+            <div class="field" style="justify-content:end"><label class="gap-row" style="font-weight:600;font-size:12.5px">
+              <input id="mcp-disabled" type="checkbox" style="width:auto;min-height:auto" ${cfg.disabled ? 'checked' : ''} /> Disabled</label></div>
+          </div>`,
+        footer: `<button class="btn" type="button" data-close>Cancel</button>
+                 <button class="btn primary" type="button" id="mcp-save">${existing ? 'Save changes' : 'Add server'}</button>`,
+        onMount: (dialog, close) => {
+          const syncType = () => {
+            const type = $('#mcp-type', dialog).value;
+            $('#mcp-local-fields', dialog).style.display = type === 'local' ? '' : 'none';
+            $('#mcp-remote-fields', dialog).style.display = type === 'remote' ? '' : 'none';
+          };
+          $('#mcp-type', dialog).addEventListener('change', syncType);
+          syncType();
+          $('#mcp-save', dialog).addEventListener('click', async (event) => {
+            const name = ($('#mcp-name', dialog).value || '').trim();
+            const type = $('#mcp-type', dialog).value;
+            if (!name) { toast('Server name is required', 'error'); return; }
+            const next = { ...(cfg || {}), type };
+            delete next.enabled;
+            if (type === 'local') {
+              const exe = ($('#mcp-exe', dialog).value || '').trim();
+              if (!exe) { toast('Command executable is required', 'error'); return; }
+              const tokenize = (text) => {
+                const out = [];
+                const re = /"([^"]*)"|'([^']*)'|(\S+)/g;
+                let m;
+                while ((m = re.exec(text))) out.push(m[1] ?? m[2] ?? m[3]);
+                return out;
+              };
+              next.command = [exe, ...tokenize($('#mcp-args', dialog).value || '')];
+              next.environment = {};
+              for (const line of ($('#mcp-env', dialog).value || '').split(/\r?\n/)) {
+                if (!line.trim()) continue;
+                const idx = line.indexOf('=');
+                if (idx > 0) next.environment[line.slice(0, idx).trim()] = line.slice(idx + 1);
+              }
+              if (!Object.keys(next.environment).length) delete next.environment;
+              delete next.env;
+              delete next.url;
+            } else {
+              const url = ($('#mcp-url', dialog).value || '').trim();
+              if (!url) { toast('URL is required', 'error'); return; }
+              next.url = url;
+              delete next.command;
+              delete next.environment;
+              delete next.env;
+            }
+            const timeoutRaw = ($('#mcp-timeout', dialog).value || '').trim();
+            if (timeoutRaw) next.timeout = Number(timeoutRaw); else delete next.timeout;
+            if ($('#mcp-disabled', dialog).checked) next.disabled = true; else delete next.disabled;
+            event.target.disabled = true;
+            try {
+              if (existing) {
+                await api(`/api/mcp/${encodeURIComponent(existing.name)}`, { method: 'PUT', body: { profile: state.profile, config: next } });
+                toast(`Updated ${existing.name}`);
+              } else {
+                await api('/api/mcp', { method: 'POST', body: { profile: state.profile, name, config: next } });
+                toast(`Added ${name}`);
+              }
+              close();
+              await route();
+            } catch (error) {
+              toast(error.message, 'error');
+              event.target.disabled = false;
+            }
+          });
+        },
+      });
+    };
+
+    $('#add-mcp')?.addEventListener('click', () => openEditor(null));
+    $$('[data-edit-mcp]').forEach((button) => button.addEventListener('click', () => openEditor(byName[button.dataset.editMcp])));
+    $$('[data-toggle-mcp]').forEach((button) => button.addEventListener('click', async () => {
+      const name = button.dataset.toggleMcp;
+      button.disabled = true;
+      try {
+        const result = await api(`/api/mcp/${encodeURIComponent(name)}/toggle`, { method: 'POST', body: { profile: state.profile } });
+        toast(`${name} ${result.enabled ? 'enabled' : 'disabled'}`);
+        await route();
+      } catch (error) { toast(error.message, 'error'); button.disabled = false; }
+    }));
+    $$('[data-delete-mcp]').forEach((button) => button.addEventListener('click', async () => {
+      const name = button.dataset.deleteMcp;
+      const ok = await confirmDialog({ title: 'Delete MCP server?', message: `Remove "${name}" from the active global config?`, confirmLabel: 'Delete', danger: true });
+      if (!ok) return;
+      try {
+        await api(`/api/mcp/${encodeURIComponent(name)}?${ctxQuery()}`, { method: 'DELETE' });
+        toast(`Deleted ${name}`);
+        await route();
+      } catch (error) { toast(error.message, 'error'); }
+    }));
+  },
+};
+
+/* Skills */
+PAGES.skills = {
+  async load() { return api(withCtx('/api/skills')); },
+  render(data) {
+    const skills = data.skills || [];
+    const cards = skills.map((skill) => {
+      const searchText = [skill.id, skill.name, skill.description, skill.source, skill.path]
+        .filter(Boolean).join(' ').toLowerCase();
+      return `
+      <div class="card skill-card" data-skill-card data-skill-id="${esc(skill.id)}" data-skill-enabled="${skill.enabled ? '1' : '0'}" data-skill-hidden="${skill.autoinvoke ? '0' : '1'}" data-search="${esc(searchText)}">
+        <div class="card-head">
+          <div style="min-width:0">
+            <h2>${esc(skill.name)}</h2>
+            <p class="path" style="margin-top:2px">${esc(skill.id)}</p>
+          </div>
+          ${switchHtml(skill.enabled, `data-toggle-skill="${esc(skill.id)}" aria-label="Enabled for model" title="Allow OpenCode to advertise this skill and load it via the skill tool. Explicit @mentions still work in OpenCode V2."`)}
+        </div>
+        <div class="card-body">
+          <div class="row-desc" style="min-height:38px">${esc(skill.description || 'No description')}</div>
+          <div class="gap-row mt">
+            ${statusPill(skill.enabled, 'Enabled for model', 'Disabled for model')}
+            ${skill.autoinvoke ? '' : '<span class="pill ask">hidden from model</span>'}
+            <span class="pill outline">${esc(skill.kind === 'file' ? 'flat .md' : 'SKILL.md')}</span>
+          </div>
+          <div class="path muted tiny mt" title="${esc(skill.path)}">${esc(truncate(skill.path, 72))}</div>
+          <div class="toggle-row">
+            <div>
+              <div class="toggle-row-title">Hidden from model</div>
+              <div class="toggle-row-hint">Edits <span class="mono">SKILL.md</span> frontmatter; the skill stays registered and loadable via <span class="mono">@id</span>.</div>
+            </div>
+            ${switchHtml(!skill.autoinvoke, `data-toggle-hidden="${esc(skill.id)}" aria-label="Hidden from model" title="Toggle whether OpenCode advertises this skill to the model"`)}
+          </div>
+        </div>
+        <div class="card-foot">
+          <button class="btn sm" type="button" data-edit-skill="${esc(skill.id)}">${icon('edit')} Open</button>
+          <button class="btn sm danger" type="button" data-delete-skill="${esc(skill.id)}">${icon('trash')} Delete</button>
+        </div>
+      </div>`;
+    }).join('');
+
+    const filterClass = (value) => (state.skillsFilter === value
+      ? ({ all: 'sel-default', enabled: 'sel-allow', disabled: 'sel-deny' }[value])
+      : '');
+    const filterButtons = [['all', 'All'], ['enabled', 'Enabled'], ['disabled', 'Disabled']].map(([value, label]) => `
+      <button type="button" class="${filterClass(value)}" data-skills-filter="${value}" aria-pressed="${state.skillsFilter === value ? 'true' : 'false'}">${label}</button>`).join('');
+    const visibilityClass = (value) => (state.skillsVisibility === value
+      ? ({ all: 'sel-default', hidden: 'sel-ask', visible: 'sel-allow' }[value])
+      : '');
+    const visibilityButtons = [['all', 'All'], ['hidden', 'Hidden'], ['visible', 'Visible']].map(([value, label]) => `
+      <button type="button" class="${visibilityClass(value)}" data-skills-visibility="${value}" aria-pressed="${state.skillsVisibility === value ? 'true' : 'false'}">${label}</button>`).join('');
+    const toolbar = skills.length ? `
+      <div class="skills-toolbar mb">
+        <div class="filter-group">
+          <span class="filter-label">Model access</span>
+          <div class="segmented" role="group" aria-label="Filter skills by model access">${filterButtons}</div>
+        </div>
+        <div class="filter-group">
+          <span class="filter-label">Model visibility</span>
+          <div class="segmented" role="group" aria-label="Filter skills by whether they are hidden from the model">${visibilityButtons}</div>
+        </div>
+        <input id="skills-search" class="skills-search" type="search" placeholder="Search by id, name, description or source…" value="${esc(state.skillsQuery)}" aria-label="Search skills" />
+        <span id="skills-count" class="skills-count"></span>
+      </div>` : '';
+    const grid = skills.length ? `
+      <div class="grid cards" id="skills-grid">${cards}</div>
+      <div class="card" id="skills-no-match" hidden><div class="empty"><strong>No matching skills</strong>Try a different search or filter.</div></div>`
+      : `<div class="card"><div class="empty"><strong>No skills found</strong>Create a skill here, or add a SKILL.md under a discovered skills directory.</div></div>`;
+
+    return `
+      ${pageHead('Skills', 'Discovered from OpenCode v2 skill locations and <span class="mono">skills[]</span> config entries. Toggling writes a <span class="mono">{action: "skill", resource: id, effect: ...}</span> permission rule for the model; "Hidden from model" edits the skill\'s frontmatter.', `<button class="btn primary" type="button" id="new-skill">${icon('plus')} New skill</button>`)}
+      <div class="note mb">Search order (later overrides earlier): <span class="mono">~/.claude/skills</span> → <span class="mono">~/.agents/skills</span> → <span class="mono">~/.config/opencode/skills</span> → project <span class="mono">.claude/.agents/.opencode skills</span> → config <span class="mono">skills[]</span> paths. Any skill disabled for the model via <span class="mono">permissions</span> is hidden from the model and rejected by its <span class="mono">skill</span> tool; in OpenCode V2, an explicit <span class="mono">@id</span> mention is user activation and still loads it. <strong>Hidden from model</strong> writes <span class="mono">disable-model-invocation</span> in frontmatter (updating <span class="mono">metadata.opencode/autoinvoke</span> when present) — it only omits the skill from the model's list; loading it by ID still works.</div>
+      ${toolbar}
+      ${grid}`;
+  },
+  bind(data) {
+    const byId = Object.fromEntries((data.skills || []).map((skill) => [skill.id, skill]));
+    const template = `---\nname: my-skill\ndescription: What this skill does and when the model should use it\n---\n\n# My skill\n\n## Workflow\n1. First step\n2. Second step\n`;
+
+    const filterClasses = { all: 'sel-default', enabled: 'sel-allow', disabled: 'sel-deny' };
+    const visibilityClasses = { all: 'sel-default', hidden: 'sel-ask', visible: 'sel-allow' };
+    const applySkillFilters = () => {
+      const filter = Object.hasOwn(filterClasses, state.skillsFilter) ? state.skillsFilter : 'all';
+      const visibility = Object.hasOwn(visibilityClasses, state.skillsVisibility) ? state.skillsVisibility : 'all';
+      const query = state.skillsQuery.trim().toLowerCase();
+      const cards = $$('[data-skill-card]');
+      let shown = 0;
+      for (const card of cards) {
+        const enabled = card.dataset.skillEnabled === '1';
+        const hidden = card.dataset.skillHidden === '1';
+        const matchesFilter = filter === 'all'
+          || (filter === 'enabled' && enabled)
+          || (filter === 'disabled' && !enabled);
+        const matchesVisibility = visibility === 'all'
+          || (visibility === 'hidden' && hidden)
+          || (visibility === 'visible' && !hidden);
+        const matchesQuery = !query || card.dataset.search.includes(query);
+        const show = matchesFilter && matchesVisibility && matchesQuery;
+        card.hidden = !show;
+        if (show) shown += 1;
+      }
+      $$('[data-skills-filter]').forEach((button) => {
+        const selected = button.dataset.skillsFilter === filter;
+        button.className = selected ? filterClasses[button.dataset.skillsFilter] || '' : '';
+        button.setAttribute('aria-pressed', selected ? 'true' : 'false');
+      });
+      $$('[data-skills-visibility]').forEach((button) => {
+        const selected = button.dataset.skillsVisibility === visibility;
+        button.className = selected ? visibilityClasses[button.dataset.skillsVisibility] || '' : '';
+        button.setAttribute('aria-pressed', selected ? 'true' : 'false');
+      });
+      const count = $('#skills-count');
+      if (count) count.textContent = cards.length ? `${shown} of ${cards.length} shown` : '';
+      const empty = $('#skills-no-match');
+      if (empty) empty.hidden = shown !== 0;
+    };
+
+    const searchInput = $('#skills-search');
+    searchInput?.addEventListener('input', () => {
+      state.skillsQuery = searchInput.value;
+      applySkillFilters();
+    });
+    $$('[data-skills-filter]').forEach((button) => button.addEventListener('click', () => {
+      state.skillsFilter = button.dataset.skillsFilter;
+      applySkillFilters();
+    }));
+    $$('[data-skills-visibility]').forEach((button) => button.addEventListener('click', () => {
+      state.skillsVisibility = button.dataset.skillsVisibility;
+      applySkillFilters();
+    }));
+    applySkillFilters();
+
+    const openEditor = (existing) => {
+      const initial = existing?.content ?? template;
+      openModal({
+        title: existing ? `Edit ${existing.name}` : 'New skill',
+        subtitle: existing ? existing.path : 'Saved to the active profile as skills/<id>/SKILL.md',
+        wide: true,
+        body: `
+          ${existing ? '' : `<div class="field"><label for="skill-id">Skill id (directory name)</label>
+            <input id="skill-id" class="mono" type="text" spellcheck="false" placeholder="e.g. git-release" /></div>`}
+          <div class="note">
+            <strong>Draft with OpenCode</strong>
+            <div class="field-row mt">
+              <div class="field"><label for="skill-prompt">What should the skill do?</label>
+                <textarea id="skill-prompt" rows="2" placeholder="e.g. Prepare a release: changelog, version bump, tag, GitHub release"></textarea></div>
+              <div class="field"><label for="skill-model">Model (optional)</label>
+                <input id="skill-model" class="mono" type="text" spellcheck="false" placeholder="provider/model" />
+                <span class="hint">Runs <span class="mono">opencode run --standalone</span> and drops the result below for review.</span></div>
+            </div>
+            <div class="mt"><button class="btn sm" type="button" id="skill-draft">Draft skill</button></div>
+          </div>
+          <div class="field"><label for="skill-content">SKILL.md</label>
+            <textarea id="skill-content" class="code" spellcheck="false" style="min-height:300px">${esc(initial)}</textarea></div>`,
+        footer: `<button class="btn" type="button" data-close>Cancel</button>
+                 <button class="btn primary" type="button" id="skill-save">Save skill</button>`,
+        onMount: (dialog, close) => {
+          const contentEl = $('#skill-content', dialog);
+          const getId = () => (existing ? existing.id : ($('#skill-id', dialog).value || '').trim());
+          $('#skill-draft', dialog).addEventListener('click', async (event) => {
+            const prompt = ($('#skill-prompt', dialog).value || '').trim();
+            if (!prompt) { toast('Describe what the skill should do first', 'error'); return; }
+            const button = event.target.closest('button');
+            button.disabled = true;
+            button.textContent = 'Drafting…';
+            try {
+              const result = await api('/api/skills/author', {
+                method: 'POST',
+                body: { profile: state.profile, project: state.project, prompt, model: ($('#skill-model', dialog).value || '').trim() || undefined, id: getId() || undefined },
+              });
+              contentEl.value = result.content;
+              toast('Draft inserted — review and save.');
+            } catch (error) {
+              toast(error.message, 'error');
+            } finally {
+              button.disabled = false;
+              button.textContent = 'Draft skill';
+            }
+          });
+          $('#skill-save', dialog).addEventListener('click', async (event) => {
+            const id = getId();
+            if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(id)) { toast('Skill id must be letters, digits, dot, dash or underscore', 'error'); return; }
+            const content = contentEl.value;
+            if (!content.trim()) { toast('Skill content cannot be empty', 'error'); return; }
+            const button = event.target;
+            button.disabled = true;
+            try {
+              await api(`/api/skills/${encodeURIComponent(id)}`, { method: 'PUT', body: { profile: state.profile, project: state.project, content } });
+              toast(existing ? `Saved ${id}` : `Created ${id}`);
+              close();
+              await route();
+            } catch (error) {
+              toast(error.message, 'error');
+              button.disabled = false;
+            }
+          });
+        },
+      });
+    };
+
+    $('#new-skill')?.addEventListener('click', () => openEditor(null));
+    $$('[data-edit-skill]').forEach((button) => button.addEventListener('click', async () => {
+      const id = button.dataset.editSkill;
+      try {
+        const skill = await api(withCtx(`/api/skills/${encodeURIComponent(id)}`));
+        openEditor(skill);
+      } catch (error) { toast(error.message, 'error'); }
+    }));
+    $$('[data-toggle-skill]').forEach((button) => button.addEventListener('click', async () => {
+      const id = button.dataset.toggleSkill;
+      button.disabled = true;
+      try {
+        const result = await api(`/api/skills/${encodeURIComponent(id)}/toggle`, { method: 'POST', body: { profile: state.profile, project: state.project } });
+        toast(`${id} ${result.enabled ? 'enabled for model' : 'disabled for model'}`);
+        await route();
+      } catch (error) { toast(error.message, 'error'); button.disabled = false; }
+    }));
+    $$('[data-toggle-hidden]').forEach((button) => button.addEventListener('click', async () => {
+      const id = button.dataset.toggleHidden;
+      const hidden = button.getAttribute('aria-checked') !== 'true';
+      button.disabled = true;
+      try {
+        const result = await api(`/api/skills/${encodeURIComponent(id)}/hidden`, { method: 'POST', body: { profile: state.profile, project: state.project, hidden } });
+        toast(`${id} ${result.hidden ? 'hidden from model' : 'visible to model'}`);
+        await route();
+      } catch (error) { toast(error.message, 'error'); button.disabled = false; }
+    }));
+    $$('[data-delete-skill]').forEach((button) => button.addEventListener('click', async () => {
+      const id = button.dataset.deleteSkill;
+      const skill = byId[id];
+      const ok = await confirmDialog({ title: 'Delete skill?', message: `Delete "${id}" from ${skill?.path || 'disk'}? This deletes the skill file or directory.`, confirmLabel: 'Delete', danger: true });
+      if (!ok) return;
+      try {
+        await api(withCtx(`/api/skills/${encodeURIComponent(id)}`), { method: 'DELETE' });
+        toast(`Deleted ${id}`);
+        await route();
+      } catch (error) { toast(error.message, 'error'); }
+    }));
+  },
+};
+
+/* Memory */
+PAGES.memory = {
+  async load() { return api(withCtx('/api/memory')); },
+  render(data) {
+    const files = data.files || [];
+    const fileRows = files.length ? files.map((file) => `<div class="row">
+        <div class="row-main"><div class="row-title"><span class="pill outline">${esc(file.scope)}</span><span class="path">${esc(file.path)}</span></div></div>
+        <div class="row-side tiny muted">${fmtBytes(file.bytes)}</div>
+      </div>`).join('') : '<div class="empty">No instruction files exist yet.</div>';
+    const projectCard = data.project ? `
+      <div class="card">
+        <div class="card-head"><div><h2>Project instructions</h2><p class="path">${esc(data.project.path)}</p></div></div>
+        <div class="card-body">
+          ${data.project.exists ? '' : '<div class="note mb">No file exists here yet. Saving creates <span class="mono">AGENTS.md</span>.</div>'}
+          <textarea id="project-memory" class="code" spellcheck="false" style="min-height:320px">${esc(data.project.content)}</textarea>
+          <div class="tiny muted mt">OpenCode loads this when you work inside the selected project. <span class="mono">CLAUDE.md</span> is used only when <span class="mono">AGENTS.md</span> is absent.</div>
+        </div>
+        <div class="card-foot"><button class="btn primary" type="button" id="save-project-memory">Save project memory</button></div>
+      </div>` : `
+      <div class="card"><div class="empty"><strong>No project selected</strong>Set a project directory in the top bar to view and edit its <span class="mono">AGENTS.md</span>.</div></div>`;
+
+    return `
+      ${pageHead('Memory', 'Markdown instructions that give OpenCode persistent guidance. v2 loads global <span class="mono">AGENTS.md</span>, then project <span class="mono">AGENTS.md</span> files from the project root to your workspace.', `<a class="btn" href="#/tools">Tool permissions</a>`)}
+      <div class="grid cols-2 mb">
+        <div class="card">
+          <div class="card-head"><div><h2>Global instructions</h2><p class="path">${esc(data.global.path)}</p></div></div>
+          <div class="card-body">
+            ${data.global.exists ? '' : '<div class="note mb">No global AGENTS.md exists yet. Saving creates it in the active config directory.</div>'}
+            <textarea id="global-memory" class="code" spellcheck="false" style="min-height:320px">${esc(data.global.content)}</textarea>
+            <div class="tiny muted mt">
+              Fallback: <span class="mono">CLAUDE.md</span> in the config directory${data.global.homeClaudeFallbackExists ? `, and <span class="mono">${esc(data.global.homeClaudeFallback)}</span> exists` : ''}. An <span class="mono">AGENTS.md</span> always wins.
+            </div>
+          </div>
+          <div class="card-foot"><button class="btn primary" type="button" id="save-global-memory">Save global memory</button></div>
+        </div>
+        ${projectCard}
+      </div>
+      <div class="card">
+        <div class="card-head"><div><h2>Instruction files found</h2><p>What OpenCode will combine for this profile and project, in load order.</p></div></div>
+        <div class="rows" style="margin-top:10px">${fileRows}</div>
+      </div>`;
+  },
+  bind() {
+    const save = async (scope, id) => {
+      const el = $(`#${id}`);
+      if (!el) return;
+      const button = el.closest('.card')?.querySelector('.btn.primary');
+      if (button) button.disabled = true;
+      try {
+        await api('/api/memory', { method: 'PUT', body: { profile: state.profile, project: state.project, scope, content: el.value } });
+        toast(scope === 'global' ? 'Global memory saved' : 'Project memory saved');
+        await route();
+      } catch (error) {
+        toast(error.message, 'error');
+        if (button) button.disabled = false;
+      }
+    };
+    $('#save-global-memory')?.addEventListener('click', () => save('global', 'global-memory'));
+    $('#save-project-memory')?.addEventListener('click', () => save('project', 'project-memory'));
+  },
+};
+
+/* Agents */
+PAGES.agents = {
+  async load() { return api(withCtx('/api/agents')); },
+  render(data) {
+    const agents = data.agents || [];
+    const rows = agents.map((agent) => `
+      <div class="row ${agent.disabled ? 'disabled' : ''}">
+        <div class="row-main">
+          <div class="row-title">${esc(agent.id)}
+            ${statusPill(!agent.disabled, 'Enabled', 'Disabled')}
+            <span class="pill outline">${esc(agent.source === 'markdown' ? 'markdown' : 'config')}</span>
+            ${agent.scope ? `<span class="pill">${esc(agent.scope)}</span>` : ''}
+            ${agent.mode ? `<span class="pill">${esc(agent.mode)}</span>` : ''}
+            ${agent.model ? `<span class="path-chip">${esc(agent.model)}</span>` : ''}
+          </div>
+          <div class="row-desc">${esc(agent.description || 'No description')}</div>
+          ${agent.path ? `<div class="path muted tiny mt">${esc(agent.path)}</div>` : ''}
+        </div>
+        <div class="row-side">
+          ${agent.source === 'markdown' ? `<button class="btn sm" type="button" data-edit-agent="${esc(agent.id)}">${icon('edit')} Open</button>` : ''}
+          ${switchHtml(!agent.disabled, `data-toggle-agent="${esc(agent.id)}"`)}
+        </div>
+      </div>`).join('');
+    return `
+      ${pageHead('Agents', 'Agents declared in <span class="mono">agents</span> (or legacy <span class="mono">agent</span>) plus markdown agents. Disabling writes <span class="mono">disabled: true</span>.', `<a class="btn" href="#/raw">Edit in raw config</a>`)}
+      <div class="card">
+        <div class="card-head"><div><h2>Configured agents</h2><p>Built-in agents live in OpenCode and are not listed here unless overridden.</p></div></div>
+        <div class="rows" style="margin-top:10px">${rows || '<div class="empty"><strong>No custom agents</strong>Define agents under <span class="mono">agents</span> in config or as Markdown under <span class="mono">agents/</span>.</div>'}</div>
+      </div>`;
+  },
+  bind(data) {
+    const byId = Object.fromEntries((data.agents || []).map((agent) => [agent.id, agent]));
+    $$('[data-toggle-agent]').forEach((button) => button.addEventListener('click', async () => {
+      const id = button.dataset.toggleAgent;
+      button.disabled = true;
+      try {
+        const result = await api(`/api/agents/${encodeURIComponent(id)}/toggle`, { method: 'POST', body: { profile: state.profile, project: state.project } });
+        toast(`${id} ${result.disabled ? 'disabled' : 'enabled'}`);
+        await route();
+      } catch (error) { toast(error.message, 'error'); button.disabled = false; }
+    }));
+    $$('[data-edit-agent]').forEach((button) => button.addEventListener('click', async () => {
+      const id = button.dataset.editAgent;
+      try {
+        const doc = await api(withCtx(`/api/agents/${encodeURIComponent(id)}`));
+        openModal({
+          title: `Edit agent ${id}`,
+          subtitle: doc.path,
+          wide: true,
+          body: `<div class="field"><label for="agent-content">Markdown agent</label>
+            <textarea id="agent-content" class="code" spellcheck="false" style="min-height:380px">${esc(doc.content)}</textarea></div>`,
+          footer: `<button class="btn" type="button" data-close>Cancel</button>
+                   <button class="btn primary" type="button" id="agent-save">Save agent</button>`,
+          onMount: (dialog, close) => {
+            $('#agent-save', dialog).addEventListener('click', async (event) => {
+              event.target.disabled = true;
+              try {
+                await api(`/api/agents/${encodeURIComponent(id)}`, { method: 'PUT', body: { profile: state.profile, project: state.project, content: $('#agent-content', dialog).value } });
+                toast(`Saved ${id}`);
+                close();
+                await route();
+              } catch (error) { toast(error.message, 'error'); event.target.disabled = false; }
+            });
+          },
+        });
+      } catch (error) { toast(error.message, 'error'); }
+    }));
+    void byId;
+  },
+};
+
+/* Plugins */
+PAGES.plugins = {
+  async load() { return api(withCtx('/api/plugins')); },
+  render(data) {
+    const plugins = data.plugins || [];
+    const rows = plugins.map((plugin) => `
+      <div class="row ${plugin.enabled ? '' : 'disabled'}">
+        <div class="row-main">
+          <div class="row-title"><span class="mono">${esc(plugin.id)}</span>
+            ${statusPill(plugin.enabled)}
+            <span class="pill outline">${esc(plugin.source === 'config' ? 'configured' : 'discovered file')}</span>
+            <span class="pill">${esc(plugin.scope)}</span>
+          </div>
+          <div class="row-desc">${plugin.path ? `<span class="path">${esc(plugin.path)}</span>` : plugin.options ? `<span class="path">${esc(truncate(JSON.stringify(plugin.options), 140))}</span>` : 'Listed in plugins[]'}</div>
+        </div>
+        <div class="row-side">${switchHtml(plugin.enabled, `data-toggle-plugin="${esc(plugin.id)}"`)}</div>
+      </div>`).join('');
+    const legacy = !data.native && plugins.length ? `<div class="note warn mb"><strong>Legacy plugin list detected.</strong> Toggling requires v2 <span class="mono">plugins</span> directives; add a <span class="mono">plugins</span> array in Raw config first.</div>` : '';
+    return `
+      ${pageHead('Plugins', 'Configured and discovered plugins. Toggling writes OpenCode v2 <span class="mono">plugins</span> directives: <span class="mono">-id</span> disables, a later ID re-enables, and <span class="mono">*</span> matches everything.')}
+      ${legacy}
+      <div class="note mb">Add packages or local plugin directories in <a href="#/raw">Raw config</a> under <span class="mono">"plugins"</span>. Terminal-only TUI plugins live in <a href="#/cli">cli.json</a>.</div>
+      <div class="card">
+        <div class="card-head"><div><h2>Plugins</h2><p>Directives are evaluated in order; the last matching directive wins.</p></div></div>
+        <div class="rows" style="margin-top:10px">${rows || '<div class="empty"><strong>No plugins found</strong>Add entries to <span class="mono">plugins</span> or place files under the config directory <span class="mono">plugins/</span> folder.</div>'}</div>
+      </div>`;
+  },
+  bind() {
+    $$('[data-toggle-plugin]').forEach((button) => button.addEventListener('click', async () => {
+      const id = button.dataset.togglePlugin;
+      button.disabled = true;
+      try {
+        const result = await api(`/api/plugins/${encodeURIComponent(id)}/toggle`, { method: 'POST', body: { profile: state.profile, project: state.project } });
+        toast(`${id} ${result.enabled ? 'enabled' : 'disabled'}`);
+        await route();
+      } catch (error) { toast(error.message, 'error'); button.disabled = false; }
+    }));
+  },
+};
+
+/* v2 CLI */
+PAGES.cli = {
+  async load() { return api(withCtx('/api/cli-config')); },
+  render(data) {
+    return `
+      ${pageHead('v2 CLI settings', `Global <span class="mono">cli.json</span> controls the OpenCode v2 terminal client: theme, keybinds, terminal, scroll, diff and TUI plugins.`, `<button class="btn" type="button" id="cli-reload">Reload</button><button class="btn primary" type="button" id="cli-save">Save cli.json</button>`)}
+      <div class="note mb">OpenCode v2 does not read <span class="mono">theme</span> from <span class="mono">opencode.json(c)</span>. Put TUI preferences here. Legacy <span class="mono">tui.json</span> is left untouched.</div>
+      <div class="card">
+        <div class="card-head"><div><h2>cli.json</h2><p class="path">${esc(data.file)} ${data.exists ? '<span class="pill allow">present</span>' : '<span class="pill">not created yet — saving creates it</span>'}</p></div></div>
+        <div class="card-body">
+          <textarea id="cli-content" class="code tall" spellcheck="false">${esc(data.content)}</textarea>
+        </div>
+      </div>`;
+  },
+  bind(data) {
+    $('#cli-reload')?.addEventListener('click', () => route());
+    $('#cli-save')?.addEventListener('click', async (event) => {
+      const button = event.currentTarget;
+      button.disabled = true;
+      try {
+        await api('/api/cli-config', { method: 'PUT', body: { profile: state.profile, content: $('#cli-content').value, expectedRevision: data.revision } });
+        toast('cli.json saved');
+        await route();
+      } catch (error) {
+        toast(error.message, 'error');
+        button.disabled = false;
+      }
+    });
+  },
+};
+
+/* Raw config */
+PAGES.raw = {
+  async load() { return api(withCtx('/api/config')); },
+  render(data) {
+    return `
+      ${pageHead('Raw config', `Editing <span class="path">${esc(data.file)}</span>. This view saves exactly what you type; GUI edits elsewhere preserve comments and formatting.`, `<button class="btn" type="button" id="raw-reload">Reload</button><button class="btn primary" type="button" id="raw-save">Save config</button>`)}
+      ${data.parseError ? `<div class="note danger mb"><strong>Parse error in this file:</strong> ${esc(data.parseError)}</div>` : ''}
+      <div class="card"><div class="card-body">
+        <textarea id="raw-content" class="code tall" spellcheck="false" aria-label="opencode.jsonc">${esc(data.content)}</textarea>
+        <div class="tiny muted mt">JSONC comments and trailing commas are accepted. Saves are atomic and keep the last 30 backups per profile under <span class="mono">~/.config/opencode-config/backups/</span>.</div>
+      </div></div>`;
+  },
+  bind(data) {
+    $('#raw-reload')?.addEventListener('click', () => route());
+    const save = async () => {
+      const button = $('#raw-save');
+      button.disabled = true;
+      try {
+        await api('/api/config', { method: 'PUT', body: { profile: state.profile, content: $('#raw-content').value, expectedRevision: data.revision } });
+        toast('Configuration saved');
+        await route();
+      } catch (error) {
+        toast(error.message, 'error');
+        button.disabled = false;
+      }
+    };
+    $('#raw-save')?.addEventListener('click', save);
+    $('#raw-content')?.addEventListener('keydown', (event) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') { event.preventDefault(); save(); }
+    });
+  },
+};
+
+/* Profiles */
+PAGES.profiles = {
+  async load() { return api('/api/profiles'); },
+  render(data) {
+    const desktopActive = data.desktopActive;
+    const desktop = data.desktop || {};
+    const cards = data.profiles.map((profile) => {
+      const editing = profile.name === data.active;
+      const activeInDesktop = profile.name === desktopActive;
+      const isDefault = profile.name === 'default';
+      return `<div class="card" ${activeInDesktop ? 'style="border-color: var(--allow)"' : ''}>
+        <div class="card-head">
+          <div><h2>${esc(profile.name)}</h2>
+            <p class="gap-row" style="margin-top:6px">
+              ${activeInDesktop ? '<span class="pill allow">active in Desktop</span>' : ''}
+              ${editing ? '<span class="pill accent">editing in GUI</span>' : ''}
+              <span class="pill ${profile.isolated ? 'allow' : ''}">${profile.isolated ? 'own config + sessions' : 'real user paths'}</span>
+              ${profile.hasConfig ? '' : '<span class="pill ask">no config yet</span>'}
+            </p>
+          </div>
+        </div>
+        <div class="card-body">
+          <dl class="kv">
+            <dt>Config dir</dt><dd class="path">${esc(profile.configDir)}</dd>
+            <dt>Data dir</dt><dd class="path">${esc(profile.dataDir)}</dd>
+          </dl>
+          <div class="note mt"><div class="gap-row" style="justify-content:space-between">
+            <span class="tiny muted">CLI access</span>
+            <button class="btn ghost icon sm" type="button" data-copy="${esc(profile.launcher)}" title="Copy command" aria-label="Copy command">${icon('copy')}</button>
+          </div>
+          <div class="path mt" style="overflow-wrap:anywhere">${esc(profile.launcher)}</div></div>
+        </div>
+        <div class="card-foot">
+          ${isDefault ? '' : `<button class="btn sm danger icon" type="button" data-delete-profile="${esc(profile.name)}" ${(editing || activeInDesktop) ? 'disabled' : ''} title="${activeInDesktop ? 'Switch Desktop to another profile before deleting' : editing ? 'Editing this profile in the GUI' : 'Delete profile'}" aria-label="Delete profile ${esc(profile.name)}" style="margin-right:auto">${icon('trash')}</button>`}
+          ${editing ? '' : `<button class="btn sm" type="button" data-use-profile="${esc(profile.name)}">Edit in GUI</button>`}
+          ${activeInDesktop
+            ? `<button class="btn sm" type="button" data-activate-desktop="${esc(profile.name)}" data-label="Reload service" title="Restart the background service and reload this profile's config">Reload service</button>`
+            : `<button class="btn sm primary" type="button" data-activate-desktop="${esc(profile.name)}" data-label="Activate for Desktop" title="Restart the OpenCode background service with this profile">Activate for Desktop</button>`}
+        </div>
+      </div>`;
+    }).join('');
+    const customNote = desktop.custom
+      ? `<div class="note warn mb"><strong>OpenCode Desktop is using a custom environment.</strong> Its <span class="mono">service.json</span> env does not match any profile (${esc(JSON.stringify(desktop.env || {}))}). Activating a profile replaces <span class="mono">XDG_CONFIG_HOME</span> / <span class="mono">XDG_DATA_HOME</span> there.</div>`
+      : '';
+    return `
+      ${pageHead('Profiles', 'Each profile has its own config, skills, MCP servers and session database. Activating a profile restarts the local OpenCode background service with that profile, so OpenCode Desktop reconnects to it.', `<button class="btn primary" type="button" id="new-profile">${icon('plus')} New profile</button>`)}
+      <div class="note mb">
+        <strong>How activation works.</strong> "Activate for OpenCode Desktop" saves the profile's config/data directories into <span class="mono">service.json</span>, stops the old background service, starts a new one, and waits until it answers. OpenCode Desktop reconnects automatically; if it still shows the old profile, reload its window (Ctrl+R) or run its Reload Configuration command. Sessions are stored per profile, so old sessions stay with their original profile and come back when you switch back. The top-bar <strong>Editing</strong> selector only changes which profile this GUI shows.
+        ${desktop.service?.url ? `<br><span class="tiny muted">Background service: <span class="mono">${esc(desktop.service.url)}</span> · ${desktop.service.reachable ? 'running' : 'not answering'}${desktop.profile ? ` · profile ${esc(desktop.profile)}` : ''}</span>` : ''}
+      </div>
+      ${customNote}
+      <div class="grid cards">${cards}</div>`;
+  },
+  bind(data) {
+    $$('[data-use-profile]').forEach((button) => button.addEventListener('click', async () => {
+      const name = button.dataset.useProfile;
+      button.disabled = true;
+      try {
+        await api('/api/profiles/active', { method: 'POST', body: { name } });
+        state.profile = name;
+        await reloadShell();
+        toast(`Editing profile "${name}"`);
+        await route();
+      } catch (error) { toast(error.message, 'error'); button.disabled = false; }
+    }));
+    $$('[data-delete-profile]').forEach((button) => button.addEventListener('click', async () => {
+      const name = button.dataset.deleteProfile;
+      const ok = await confirmDialog({ title: 'Delete profile?', message: `Delete profile "${name}" with its config and session database? This cannot be undone.`, confirmLabel: 'Delete', danger: true });
+      if (!ok) return;
+      try {
+        await api(`/api/profiles/${encodeURIComponent(name)}/delete`, { method: 'POST', body: {} });
+        toast(`Deleted profile "${name}"`);
+        await reloadShell();
+        await route();
+      } catch (error) { toast(error.message, 'error'); }
+    }));
+    $$('[data-copy]').forEach((button) => button.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(button.dataset.copy);
+        toast('Command copied');
+      } catch { toast('Could not access clipboard', 'error'); }
+    }));
+    $('#new-profile')?.addEventListener('click', () => {
+      const names = data.profiles.map((profile) => profile.name);
+      openModal({
+        title: 'New profile',
+        subtitle: 'A named profile gets its own config and session database under ~/.config/opencode-config/profiles/.',
+        body: `
+          <div class="field"><label for="profile-name">Name</label>
+            <input id="profile-name" class="mono" type="text" spellcheck="false" placeholder="e.g. work or research" /></div>
+          <div class="field"><label for="profile-clone">Start from</label>
+            <select id="profile-clone">
+              <option value="">Blank (minimal opencode.jsonc)</option>
+              ${names.map((name) => `<option value="${esc(name)}">Copy config from "${esc(name)}" (opencode.jsonc, skills, plugins, agents; no node_modules or sessions)</option>`).join('')}
+            </select>
+            <span class="hint">Stored provider credentials are copied automatically from the current profile when available.</span></div>`,
+        footer: `<button class="btn" type="button" data-close>Cancel</button>
+                 <button class="btn primary" type="button" id="profile-create">Create profile</button>`,
+        onMount: (dialog, close) => {
+          $('#profile-create', dialog).addEventListener('click', async (event) => {
+            const name = ($('#profile-name', dialog).value || '').trim();
+            const cloneFrom = $('#profile-clone', dialog).value || null;
+            if (!name) { toast('Profile name is required', 'error'); return; }
+            event.target.disabled = true;
+            try {
+              const created = await api('/api/profiles', { method: 'POST', body: { name, cloneFrom } });
+              const seed = created.authSeed;
+              toast(seed?.seeded
+                ? `Created profile "${name}" and copied ${seed.imported ?? seed.count ?? ''} stored credential(s)`
+                : `Created profile "${name}"${seed?.reason && seed.reason !== 'default profile' && !seed.skipped ? ` (credentials not copied: ${seed.reason})` : ''}`);
+              close();
+              await reloadShell();
+              await route();
+            } catch (error) { toast(error.message, 'error'); event.target.disabled = false; }
+          });
+        },
+      });
+    });
+  },
+};
+
+/* ---------- Boot ---------- */
+
+async function init() {
+  applyStoredTheme();
+  window.addEventListener('hashchange', route);
+  document.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-activate-desktop]');
+    if (!button) return;
+    event.preventDefault();
+    activateDesktopProfile(button.dataset.activateDesktop, button);
+  });
+  try {
+    const boot = await api('/api/bootstrap');
+    state.boot = boot;
+    state.profile = boot.activeProfile;
+    state.project = boot.projectDir || '';
+    state.desktop = boot.desktop || null;
+    renderShell();
+    await route();
+  } catch (error) {
+    $('#app').innerHTML = `<div class="boot"><div class="note danger"><strong>Cannot reach the local backend.</strong><br>${esc(error.message)}</div></div>`;
+  }
+}
+
+init();
