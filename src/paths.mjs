@@ -88,8 +88,8 @@ export function profilePaths(name, env = process.env) {
 }
 
 /** Environment overrides used when launching OpenCode for an isolated profile. */
-export function profileEnv(name) {
-  const p = profilePaths(name);
+export function profileEnv(name, env = process.env) {
+  const p = profilePaths(name, env);
   if (!p.isolated) return {};
   return {
     XDG_CONFIG_HOME: p.configHome,

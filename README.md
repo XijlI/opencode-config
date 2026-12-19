@@ -18,7 +18,7 @@ npm start
 
 Open http://127.0.0.1:4310 (the server picks the next free port if 4310 is taken).
 
-Requirements: Node 22+ and the `opencode` CLI on `PATH` (optional; only needed for the "Verify with OpenCode" and "Draft skill" buttons and version badge).
+Requirements: Node 22+ and the `opencode` CLI on `PATH` (needed for profile activation/service restart and credential seeding, plus the "Verify with OpenCode" and "Draft skill" buttons and version badge).
 
 ## What it does
 
@@ -50,7 +50,7 @@ Every mutation checks a content revision (409 on external edits), writes atomica
 ## Profiles (with OpenCode Desktop)
 
 - **default** uses your real OpenCode config and session data (`~/.config/opencode`, `~/.local/share/opencode`).
-- **named profiles** live under `~/.config/opencode-config/profiles/<name>/` and get their own `config/opencode` and `data/opencode` (session database). Provider credentials stored in the current profile are copied into a new profile automatically via `opencode auth export` / `auth import --standalone` when possible.
+- **named profiles** live under `~/.config/opencode-config/profiles/<name>/` and get their own `config/opencode` and `data/opencode` (session database). Provider credentials stored in the profile currently being edited are copied into a new profile automatically via `opencode auth export` / `auth import --standalone` when possible (and activation seeds from the profile Desktop was using).
 
 ### Activating a profile
 
@@ -94,6 +94,7 @@ src/
   permissions.mjs      v2 ordered permission evaluation
   skills.mjs           skill discovery + CRUD
   frontmatter.mjs      Markdown frontmatter parsing/editing
+  cmdline.mjs          Windows .cmd argument escaping (ocp fallback)
   mcp.mjs              native MCP server config ops
   plugins.mjs          v2 plugin directives
   agents.mjs           config + Markdown agents

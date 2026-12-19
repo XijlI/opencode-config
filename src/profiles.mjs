@@ -52,16 +52,19 @@ export function createProfile(name, { cloneFrom = null } = {}, env = process.env
   if (!profileNameOk(name)) throw Object.assign(new Error('Invalid profile name'), { statusCode: 400 });
   if (name === DEFAULT_PROFILE) throw Object.assign(new Error('"default" already exists'), { statusCode: 409 });
   if (profileExists(name)) throw Object.assign(new Error('Profile already exists'), { statusCode: 409 });
+  if (cloneFrom && (!profileNameOk(cloneFrom) || !profileExists(cloneFrom))) {
+    throw Object.assign(new Error('Source profile not found'), { statusCode: 404 });
+  }
+  const source = cloneFrom ? profilePaths(cloneFrom, env) : null;
   const target = profilePaths(name, env);
   fs.mkdirSync(target.configDir, { recursive: true });
-  if (cloneFrom) {
-    if (!profileNameOk(cloneFrom) || !profileExists(cloneFrom)) {
-      throw Object.assign(new Error('Source profile not found'), { statusCode: 404 });
-    }
-    const source = profilePaths(cloneFrom, env);
-    if (fs.existsSync(source.configDir)) copyDirFiltered(source.configDir, target.configDir);
+  try {
+    if (source) copyDirFiltered(source.configDir, target.configDir);
+    ensureConfigFile(target.configDir);
+  } catch (error) {
+    try { fs.rmSync(target.root, { recursive: true, force: true }); } catch {}
+    throw error;
   }
-  ensureConfigFile(target.configDir);
   return { name, ...target };
 }
 

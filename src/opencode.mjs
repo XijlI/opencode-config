@@ -1,8 +1,9 @@
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { appDir, homeDir, profileEnv } from './paths.mjs';
+import { homeDir, profileEnv, profileNameOk } from './paths.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -52,33 +53,37 @@ export async function runOpencode(args, { env = process.env, cwd = homeDir(), ti
 }
 
 /**
- * Copy stored credentials from the default environment into an isolated profile using
+ * Copy stored credentials from one profile into an isolated profile using
  * `opencode auth export` + `opencode auth import --standalone`. Best-effort and idempotent.
+ * `from` is the profile to export from (the profile currently in use); it defaults to `default`.
  */
-export async function seedProfileAuth(name, { env = process.env } = {}) {
+export async function seedProfileAuth(name, { from = 'default', env = process.env, run = runOpencode } = {}) {
   if (name === 'default') return { seeded: false, skipped: true, reason: 'default profile' };
   if (env.OPENCODE_CONFIG_SKIP_AUTH_SEED === '1') return { seeded: false, skipped: true, reason: 'disabled by env' };
-  const baseEnv = { ...env };
-  const exported = await runOpencode(['auth', 'export'], { env: baseEnv, timeout: 20_000 });
-  if (!exported.ok) return { seeded: false, reason: exported.stderr.trim() || 'auth export failed' };
+  if (from !== 'default' && !profileNameOk(from)) return { seeded: false, reason: 'invalid source profile' };
+  if (from === name) return { seeded: false, skipped: true, reason: 'same profile' };
+  const sourceEnv = from === 'default' ? env : { ...env, ...profileEnv(from, env) };
+  const exported = await run(['auth', 'export'], { env: sourceEnv, timeout: 20_000 });
+  if (!exported.ok) return { seeded: false, from, reason: exported.stderr.trim() || 'auth export failed' };
   let credentials;
-  try { credentials = JSON.parse(exported.stdout); } catch { return { seeded: false, reason: 'auth export did not return JSON' }; }
+  try { credentials = JSON.parse(exported.stdout); } catch { return { seeded: false, from, reason: 'auth export did not return JSON' }; }
   if (!Array.isArray(credentials) || credentials.length === 0) {
-    return { seeded: false, reason: 'no stored credentials to copy', count: 0 };
+    return { seeded: false, from, reason: 'no stored credentials to copy', count: 0 };
   }
-  const tempFile = path.join(appDir(), `auth-seed-${Date.now()}-${process.pid}.json`);
-  fs.mkdirSync(path.dirname(tempFile), { recursive: true });
+  // Keep the exported credentials in a private per-user temp directory that is removed even on failure.
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'opencode-auth-seed-'));
+  const tempFile = path.join(tempDir, 'auth.json');
   try {
     fs.writeFileSync(tempFile, exported.stdout, { encoding: 'utf8', mode: 0o600 });
-    const imported = await runOpencode(['auth', 'import', '--standalone', tempFile], {
-      env: { ...baseEnv, ...profileEnv(name) },
+    const imported = await run(['auth', 'import', '--standalone', tempFile], {
+      env: { ...env, ...profileEnv(name, env) },
       timeout: 60_000,
     });
-    if (!imported.ok) return { seeded: false, reason: imported.stderr.trim() || 'auth import failed' };
+    if (!imported.ok) return { seeded: false, from, reason: imported.stderr.trim() || 'auth import failed' };
     const match = imported.stderr.match(/Imported (\d+)/i);
-    return { seeded: true, count: credentials.length, imported: match ? Number(match[1]) : credentials.length };
+    return { seeded: true, from, count: credentials.length, imported: match ? Number(match[1]) : credentials.length };
   } finally {
-    try { fs.rmSync(tempFile, { force: true }); } catch {}
+    try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch {}
   }
 }
 

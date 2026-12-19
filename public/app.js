@@ -1065,7 +1065,7 @@ PAGES.skills = {
 
     return `
       ${pageHead('Skills', 'Discovered from OpenCode v2 skill locations and <span class="mono">skills[]</span> config entries. Toggling writes a <span class="mono">{action: "skill", resource: id, effect: ...}</span> permission rule for the model; "Hidden from model" edits the skill\'s frontmatter.', `<button class="btn primary" type="button" id="new-skill">${icon('plus')} New skill</button>`)}
-      <div class="note mb">Search order (later overrides earlier): <span class="mono">~/.claude/skills</span> → <span class="mono">~/.agents/skills</span> → <span class="mono">~/.config/opencode/skills</span> → project <span class="mono">.claude/.agents/.opencode skills</span> → config <span class="mono">skills[]</span> paths. Any skill disabled for the model via <span class="mono">permissions</span> is hidden from the model and rejected by its <span class="mono">skill</span> tool; in OpenCode V2, an explicit <span class="mono">@id</span> mention is user activation and still loads it. <strong>Hidden from model</strong> writes <span class="mono">disable-model-invocation</span> in frontmatter (updating <span class="mono">metadata.opencode/autoinvoke</span> when present) — it only omits the skill from the model's list; loading it by ID still works.</div>
+      <div class="note mb">Search order (later overrides earlier): <span class="mono">~/.claude/skills</span> → <span class="mono">~/.agents/skills</span> → <span class="mono">~/.config/opencode/skills</span> → project <span class="mono">.claude/.agents/.opencode skills</span> → config <span class="mono">skills[]</span> paths. Any skill disabled for the model via <span class="mono">permissions</span> is not advertised to the model or loaded when the model calls its <span class="mono">skill</span> tool; in OpenCode V2, an explicit <span class="mono">@id</span> mention is user activation and still loads it. <strong>Hidden from model</strong> writes <span class="mono">disable-model-invocation</span> in frontmatter (updating <span class="mono">metadata.opencode/autoinvoke</span> when present) — it only omits the skill from the model's list; loading it by ID still works.</div>
       ${toolbar}
       ${grid}`;
   },
@@ -1327,8 +1327,7 @@ PAGES.agents = {
         <div class="rows" style="margin-top:10px">${rows || '<div class="empty"><strong>No custom agents</strong>Define agents under <span class="mono">agents</span> in config or as Markdown under <span class="mono">agents/</span>.</div>'}</div>
       </div>`;
   },
-  bind(data) {
-    const byId = Object.fromEntries((data.agents || []).map((agent) => [agent.id, agent]));
+  bind() {
     $$('[data-toggle-agent]').forEach((button) => button.addEventListener('click', async () => {
       const id = button.dataset.toggleAgent;
       button.disabled = true;
@@ -1364,7 +1363,6 @@ PAGES.agents = {
         });
       } catch (error) { toast(error.message, 'error'); }
     }));
-    void byId;
   },
 };
 
@@ -1567,7 +1565,7 @@ PAGES.profiles = {
               <option value="">Blank (minimal opencode.jsonc)</option>
               ${names.map((name) => `<option value="${esc(name)}">Copy config from "${esc(name)}" (opencode.jsonc, skills, plugins, agents; no node_modules or sessions)</option>`).join('')}
             </select>
-            <span class="hint">Stored provider credentials are copied automatically from the current profile when available.</span></div>`,
+            <span class="hint">Stored provider credentials are copied automatically from the profile currently being edited, when available.</span></div>`,
         footer: `<button class="btn" type="button" data-close>Cancel</button>
                  <button class="btn primary" type="button" id="profile-create">Create profile</button>`,
         onMount: (dialog, close) => {
@@ -1577,7 +1575,7 @@ PAGES.profiles = {
             if (!name) { toast('Profile name is required', 'error'); return; }
             event.target.disabled = true;
             try {
-              const created = await api('/api/profiles', { method: 'POST', body: { name, cloneFrom } });
+              const created = await api('/api/profiles', { method: 'POST', body: { profile: state.profile, name, cloneFrom } });
               const seed = created.authSeed;
               toast(seed?.seeded
                 ? `Created profile "${name}" and copied ${seed.imported ?? seed.count ?? ''} stored credential(s)`

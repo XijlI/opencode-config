@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
-import fs from 'node:fs';
-import path from 'node:path';
+import { resolveOpencodeBin } from '../src/opencode.mjs';
+import { buildCmdLine } from '../src/cmdline.mjs';
 
 const args = process.argv.slice(2);
 if (!args.length || args[0] === '--help' || args[0] === '-h') {
@@ -60,24 +60,15 @@ try {
   process.exit(1);
 }
 
-function findOpencode() {
-  if (process.env.OPENCODE_BIN) return process.env.OPENCODE_BIN;
-  if (process.platform === 'win32') {
-    const exe = path.join(process.env.APPDATA || '', 'npm', 'node_modules', '@opencode', 'cli', 'bin', 'opencode.exe');
-    if (fs.existsSync(exe)) return exe;
-    return 'opencode.cmd';
-  }
-  return 'opencode';
-}
-
 const env = { ...process.env };
-
-const child = spawn(findOpencode(), rest, {
-  stdio: 'inherit',
-  env,
-  shell: process.platform === 'win32' && findOpencode().endsWith('.cmd'),
-  windowsHide: false,
-});
+const bin = resolveOpencodeBin();
+// `.cmd`/`.bat` shims need cmd.exe on Windows; pass args through a properly escaped command line
+// instead of `shell: true`, which would let cmd interpret `&`, `|`, `%` etc.
+const child = process.platform === 'win32' && /\.(cmd|bat)$/i.test(bin)
+  ? spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', buildCmdLine(bin, rest)], {
+      stdio: 'inherit', env, windowsVerbatimArguments: true, windowsHide: false,
+    })
+  : spawn(bin, rest, { stdio: 'inherit', env, windowsHide: false });
 
 child.on('error', (error) => {
   console.error(`Failed to launch OpenCode: ${error.message}`);

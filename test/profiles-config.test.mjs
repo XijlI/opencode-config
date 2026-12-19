@@ -65,6 +65,16 @@ test('profile listing, deletion and default protection', () => {
   assert.throws(() => createProfile('bad/name'), /Invalid profile name/);
 });
 
+test('failed clone does not leave a ghost profile behind', () => {
+  assert.throws(() => createProfile('ghost', { cloneFrom: 'missing' }), /Source profile not found/);
+  assert.equal(profileExists('ghost'), false);
+  assert.equal(fs.existsSync(path.join(home, '.config', 'opencode-config', 'profiles', 'ghost')), false);
+  assert.equal(listProfiles().some((profile) => profile.name === 'ghost'), false);
+  // The name is still usable for a clean create afterwards.
+  createProfile('ghost');
+  assert.equal(profileExists('ghost'), true);
+});
+
 test('comment-preserving edits, revisions, validation and backups', () => {
   const defaultDir = profilePaths('default').configDir;
   fs.mkdirSync(defaultDir, { recursive: true });

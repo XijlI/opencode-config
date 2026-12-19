@@ -6,7 +6,7 @@ import { readConfig, applyConfigOps, writeRawConfig } from './src/config.mjs';
 import { readState, writeState } from './src/store.mjs';
 import { DEFAULT_PROFILE, normalizeProjectDir, profilePaths } from './src/paths.mjs';
 import { listProfiles, createProfile, deleteProfile, ensureProfile, profileExists, launcherCommand } from './src/profiles.mjs';
-import { discoverSkills, readSkill, writeSkill, deleteSkill, setSkillHidden, isSafeSkillId } from './src/skills.mjs';
+import { discoverSkills, readSkill, writeSkill, deleteSkill, setSkillHidden } from './src/skills.mjs';
 import { withSkillEnabled } from './src/permissions.mjs';
 import { readMcpServers, mcpSetOps, mcpRemoveOps, mcpToggleOps, MCP_NAME_RE } from './src/mcp.mjs';
 import { listPlugins, pluginToggleOps, PLUGIN_ID_RE } from './src/plugins.mjs';
@@ -15,7 +15,7 @@ import { memoryInfo, saveMemory } from './src/memory.mjs';
 import { readCliConfig, writeCliConfig } from './src/cli-config.mjs';
 import { buildEffectiveConfig } from './src/effective.mjs';
 import { opencodeVersion, verifyWithOpenCode, authorSkillWithOpenCode, seedProfileAuth } from './src/opencode.mjs';
-import { getDesktopStatus, activateDesktopProfile } from './src/desktop.mjs';
+import { getDesktopStatus, detectDesktopProfile, activateDesktopProfile } from './src/desktop.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -42,16 +42,19 @@ function readBody(req) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
+    let tooLarge = false;
     req.on('data', (chunk) => {
       size += chunk.length;
       if (size > MAX_BODY) {
-        reject(fail(413, 'Request body is too large'));
-        req.destroy();
+        tooLarge = true;
+        chunks.length = 0;
         return;
       }
-      chunks.push(chunk);
+      if (!tooLarge) chunks.push(chunk);
     });
     req.on('end', () => {
+      // Reject on 'end' so the response can still be written to the client.
+      if (tooLarge) return reject(fail(413, 'Request body is too large'));
       if (!chunks.length) return resolve({});
       try {
         const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
@@ -112,14 +115,14 @@ function context(searchParams) {
   return { profile, profileInfo, projectDir, config };
 }
 
-/** Best-effort: copy stored provider credentials into a named profile before it is first used. */
-async function ensureProfileAuthSeeded(name) {
-  if (name === 'default') return null;
+/** Best-effort: copy stored provider credentials from the source profile into a named profile. */
+async function ensureProfileAuthSeeded(name, from = DEFAULT_PROFILE) {
+  if (name === 'default' || !from || from === name) return null;
   const paths = profilePaths(name);
   const marker = path.join(paths.root, '.auth-seeded');
   if (fs.existsSync(marker)) return null;
   let result = null;
-  try { result = await seedProfileAuth(name); } catch (error) { return { seeded: false, reason: error.message }; }
+  try { result = await seedProfileAuth(name, { from }); } catch (error) { return { seeded: false, from, reason: error.message }; }
   if (result?.seeded) {
     try { fs.writeFileSync(marker, `${new Date().toISOString()}\n`, 'utf8'); } catch {}
   }
@@ -169,14 +172,21 @@ async function handleApi(req, res, url) {
   }
   if (method === 'POST' && pathname === '/api/profiles') {
     const body = await readBody(req);
+    const sourceProfile = resolveProfile(null, new URLSearchParams({ profile: body.profile || '' }));
     const created = createProfile(body.name, { cloneFrom: body.cloneFrom || null });
-    const authSeed = await ensureProfileAuthSeeded(body.name);
+    const authSeed = await ensureProfileAuthSeeded(body.name, sourceProfile);
     return sendJson(res, 201, { success: true, profile: created.name, authSeed });
   }
   if (method === 'POST' && pathname === '/api/profiles/activate') {
     const body = await readBody(req);
     if (!profileExists(body.name)) throw fail(404, 'Profile not found');
-    const authSeed = await ensureProfileAuthSeeded(body.name);
+    const state = readState();
+    // Seed from the profile OpenCode is currently using, falling back to the profile being edited.
+    const before = detectDesktopProfile();
+    const sourceProfile = before.profile && profileExists(before.profile)
+      ? before.profile
+      : resolveProfile(null, new URLSearchParams({ profile: state.activeProfile || '' }));
+    const authSeed = await ensureProfileAuthSeeded(body.name, sourceProfile);
     const result = await activateDesktopProfile(body.name);
     writeState({ activeProfile: body.name });
     return sendJson(res, 200, { success: true, ...result, authSeed, desktop: await getDesktopStatus() });

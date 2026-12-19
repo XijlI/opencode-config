@@ -56,6 +56,15 @@ test('serves UI and health', async () => {
   assert.equal(traversal.status, 403);
 });
 
+test('oversized request bodies receive a 413 JSON response', async () => {
+  const res = await call('/api/project', {
+    method: 'POST',
+    body: { projectDir: 'x'.repeat(4 * 1024 * 1024 + 16) },
+  });
+  assert.equal(res.status, 413);
+  assert.match(res.json.error, /too large/);
+});
+
 test('bootstrap works on a fresh home and creates config on first patch', async () => {
   const boot = await call('/api/bootstrap');
   assert.equal(boot.status, 200);
