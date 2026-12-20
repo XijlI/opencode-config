@@ -1591,7 +1591,7 @@ function profileServerBlock(profile) {
         <button class="btn ghost icon sm" type="button" data-copy="${esc(server.password)}" title="Copy password" aria-label="Copy server password" style="margin-left:auto">${icon('copy')}</button>
       </dd>
     </dl>
-    <p class="tiny muted" style="margin:8px 0 0">OpenCode Desktop → Settings → Servers → Add server → Localhost, then paste these.</p>
+    <p class="tiny muted" style="margin:8px 0 0">Open the address in your browser, select <strong>Use password</strong> (the address is auto-filled), then paste the password.</p>
   </div>`;
 }
 
@@ -1600,12 +1600,12 @@ function openProfileServerDialog(profile, server) {
   const password = server?.password || '';
   openModal({
     title: `"${profile}" is running as a server`,
-    subtitle: 'Add it in OpenCode Desktop alongside the local server.',
+    subtitle: 'Open it in your browser alongside the local Desktop server.',
     body: `
       <ol class="server-steps">
-        <li>In OpenCode Desktop open <strong>Settings</strong> → <strong>Servers</strong> → <strong>Add server</strong>.</li>
-        <li>Choose <strong>Localhost</strong> and paste the address and password below (the name is optional).</li>
-        <li>Open a window or project on that server. Its sessions and config come from the <span class="mono">${esc(profile)}</span> profile.</li>
+        <li>Open the server address below in your browser.</li>
+        <li>The page asks for a pairing link by default. Select <strong>Use password</strong> instead — the address is filled in automatically.</li>
+        <li>Paste the password below and connect. Its sessions and config come from the <span class="mono">${esc(profile)}</span> profile.</li>
       </ol>
       <div class="field mt"><label for="profile-server-url">Server address</label>
         <div class="gap-row" style="flex-wrap:nowrap">
@@ -1648,7 +1648,7 @@ PAGES.profiles = {
             <p class="gap-row" style="margin-top:6px">
               ${activeInDesktop ? '<span class="pill allow">active in Desktop</span>' : ''}
               ${editing ? '<span class="pill accent">editing in GUI</span>' : ''}
-              ${serverRunning ? '<span class="pill accent" title="This profile is running as an extra server you can add in OpenCode Desktop">extra server running</span>' : ''}
+              ${serverRunning ? '<span class="pill accent" title="This profile is running as an extra server you can open in your browser or add in OpenCode Desktop">extra server running</span>' : ''}
               <span class="pill ${profile.isolated ? 'allow' : ''}">${profile.isolated ? 'own config + sessions' : 'real user paths'}</span>
               ${profile.hasConfig ? '' : '<span class="pill ask">no config yet</span>'}
             </p>
@@ -1671,7 +1671,7 @@ PAGES.profiles = {
           ${editing ? '' : `<button class="btn sm" type="button" data-use-profile="${esc(profile.name)}">Edit in GUI</button>`}
           ${serverRunning
             ? `<button class="btn sm" type="button" data-stop-profile-server="${esc(profile.name)}" title="Stop the extra server for this profile">Stop server</button>`
-            : `<button class="btn sm" type="button" data-run-profile-server="${esc(profile.name)}" ${activeInDesktop ? 'disabled' : ''} title="${activeInDesktop ? 'This profile is already the local Desktop service; activate another profile to run it alongside' : 'Start this profile as an extra OpenCode server on a fixed local port that you can add in Desktop'}">Run as server</button>`}
+            : `<button class="btn sm" type="button" data-run-profile-server="${esc(profile.name)}" ${activeInDesktop ? 'disabled' : ''} title="${activeInDesktop ? 'This profile is already the local Desktop service; activate another profile to run it alongside' : 'Start this profile as an extra OpenCode server on a fixed local port that you can open in your browser or add in Desktop'}">Run as server</button>`}
           ${activeInDesktop
             ? `<button class="btn sm" type="button" data-activate-desktop="${esc(profile.name)}" data-label="Reload service" title="Restart the background service and reload this profile's config">Reload service</button>`
             : `<button class="btn sm primary" type="button" data-activate-desktop="${esc(profile.name)}" data-label="Activate for Desktop" title="Restart the OpenCode background service with this profile">Activate for Desktop</button>`}
@@ -1685,7 +1685,7 @@ PAGES.profiles = {
       ${pageHead('Profiles', 'Each profile has its own config, skills, MCP servers and session database. Activating a profile restarts the local OpenCode background service with that profile, so OpenCode Desktop reconnects to it.', `<button class="btn primary" type="button" id="new-profile">${icon('plus')} New profile</button>`)}
       <div class="note mb">
         <strong>How activation works.</strong> "Activate for OpenCode Desktop" saves the profile's config/data directories into <span class="mono">service.json</span>, stops the old background service, starts a new one, and waits until it answers. OpenCode Desktop reconnects automatically; if it still shows the old profile, reload its window (Ctrl+R) or run its Reload Configuration command. Sessions are stored per profile, so old sessions stay with their original profile and come back when you switch back. The top-bar <strong>Editing</strong> selector only changes which profile this GUI shows.
-        <br><strong>Using two profiles at once?</strong> Click <strong>Run as server</strong> on another profile card: it starts that profile as a separate local server on a fixed port (4200–4299) with a saved password, without touching the local Desktop service. Add the address and password in OpenCode Desktop under Settings → Servers → Add server → Localhost, and both profiles stay connected side by side.
+        <br><strong>Using two profiles at once?</strong> Click <strong>Run as server</strong> on another profile card: it starts that profile as a separate local server on a fixed port (4200–4299) with a saved password, without touching the local Desktop service. Open the address in your browser, select <strong>Use password</strong> (the address auto-fills), paste the password, and you are in that profile's server alongside the active Desktop profile. You can also add the address and password in OpenCode Desktop under Settings → Servers → Add server.
         ${desktop.service?.url ? `<br><span class="tiny muted">Background service: <span class="mono">${esc(desktop.service.url)}</span> · ${desktop.service.reachable ? 'running' : 'not answering'}${desktop.profile ? ` · profile ${esc(desktop.profile)}` : ''}</span>` : ''}
       </div>
       ${customNote}
@@ -1712,7 +1712,7 @@ PAGES.profiles = {
         const result = await api('/api/profiles/server/start', { method: 'POST', body: { name } });
         toast(result.alreadyRunning
           ? `"${name}" is already running at ${result.url}`
-          : `Started "${name}" at ${result.url}. Add it in Desktop under Settings → Servers → Add server.`);
+          : `Started "${name}" at ${result.url}. Open the address in your browser, choose Use password, and paste the password.`);
         await route();
         openProfileServerDialog(name, result);
       } catch (error) {
@@ -1725,7 +1725,7 @@ PAGES.profiles = {
       const name = button.dataset.stopProfileServer;
       const ok = await confirmDialog({
         title: 'Stop profile server?',
-        message: `Stop the extra server for "${name}"? OpenCode Desktop loses connection to it until you run it as a server again.`,
+        message: `Stop the extra server for "${name}"? Connections to it (browser or OpenCode Desktop) stop working until you run it as a server again.`,
         confirmLabel: 'Stop server',
         danger: true,
       });
