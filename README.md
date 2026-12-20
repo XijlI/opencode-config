@@ -34,7 +34,7 @@ Requirements: Node 22+ and the `opencode` CLI on `PATH` (needed for profile acti
 | **Plugins** | `plugins` directives (`-id`, `id`, `*`, `prefix.*`) | Toggling appends/removes v2 disable directives. |
 | **v2 CLI** | `cli.json` | Terminal theme, keybinds, terminal settings, TUI plugins. |
 | **Raw config** | active `opencode.json(c)` | Comment/format-preserving GUI edits use `jsonc-parser`; raw editor saves exactly what you type. Atomic writes + automatic backups. |
-| **Profiles** | isolated XDG roots | See below. |
+| **Profiles** | isolated XDG roots; extra-server settings in `~/.config/opencode-config/servers.json` | See below. |
 
 Every mutation checks a content revision (409 on external edits), writes atomically, and keeps the last 30 backups per profile in `~/.config/opencode-config/backups/<profile>/`.
 
@@ -66,6 +66,17 @@ Sessions are stored per profile, so **old sessions stay in the profile where the
 The profile menu's CLI access command `ocp <profile> [args...]` calls the same activation endpoint (the GUI server must be running) and then launches `opencode` against the active profile service. Add `C:\path\to\opencode-config` to `PATH` to use `ocp` anywhere.
 
 For isolated CLI-only runs without touching the desktop service, `opencode --standalone` can be launched manually with `XDG_CONFIG_HOME=<profile>/config` and `XDG_DATA_HOME=<profile>/data`.
+
+### Running a profile as an extra server (two profiles at once)
+
+OpenCode Desktop's local server is one shared background service, so two Desktop windows on the local server both use the active profile. To use another profile alongside it, click **Run as server** on its card on the **Profiles** page:
+
+1. The app starts a separate `opencode serve --hostname 127.0.0.1 --port <port>` for that profile, detached from this GUI, with the profile's `XDG_*` dirs and its own saved password. It does not edit `service.json` or restart the desktop service.
+2. The port is fixed in the range 4200–4299: it prefers a deterministic port per profile name and avoids other extra profile servers and busy ports. The port and password are stored in `~/.config/opencode-config/servers.json`, so stopping, restarting and reloading the GUI reuse the same address and password (Desktop's saved server keeps working).
+3. In OpenCode Desktop open **Settings → Servers → Add server**, choose **Localhost**, and paste the address (`http://127.0.0.1:<port>`) and password. Each Desktop window tracks its own active server and all connected servers stay connected, so both profiles' sessions and config are available side by side.
+4. **Stop server** stops the process (keeping its port/password for next time); deleting the profile also stops it and forgets its settings. A profile that is currently the local Desktop profile can't be run as an extra server — activate another profile for the local service first.
+
+The extra server is a detached process: it survives closing this GUI or the Desktop app, but not a reboot; click **Run as server** again after a reboot. It prefers the `opencode-cli.exe` bundled with OpenCode Desktop so its version matches Desktop (override with `OPENCODE_SERVER_BIN`), and provider credentials are seeded into the profile first if it hasn't been done yet.
 
 ## Security
 

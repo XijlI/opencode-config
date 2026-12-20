@@ -16,6 +16,7 @@ import { readCliConfig, writeCliConfig } from './src/cli-config.mjs';
 import { buildEffectiveConfig } from './src/effective.mjs';
 import { opencodeVersion, verifyWithOpenCode, authorSkillWithOpenCode, seedProfileAuth } from './src/opencode.mjs';
 import { getDesktopStatus, detectDesktopProfile, activateDesktopProfile } from './src/desktop.mjs';
+import { startProfileServer, stopProfileServer, getProfileServerStatuses, forgetProfileServer } from './src/profile-servers.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -162,12 +163,16 @@ async function handleApi(req, res, url) {
   // Profiles
   if (method === 'GET' && pathname === '/api/profiles') {
     const state = readState();
-    const desktop = await getDesktopStatus();
+    const [desktop, servers] = await Promise.all([getDesktopStatus(), getProfileServerStatuses()]);
     return sendJson(res, 200, {
       active: state.activeProfile,
       desktopActive: desktop.profile,
       desktop,
-      profiles: listProfiles().map((profile) => ({ ...profile, launcher: launcherCommand(profile.name) })),
+      profiles: listProfiles().map((profile) => ({
+        ...profile,
+        launcher: launcherCommand(profile.name),
+        server: servers[profile.name] || null,
+      })),
     });
   }
   if (method === 'POST' && pathname === '/api/profiles') {
@@ -191,6 +196,24 @@ async function handleApi(req, res, url) {
     writeState({ activeProfile: body.name });
     return sendJson(res, 200, { success: true, ...result, authSeed, desktop: await getDesktopStatus() });
   }
+  if (method === 'POST' && pathname === '/api/profiles/server/start') {
+    const body = await readBody(req);
+    if (!profileExists(body.name)) throw fail(404, 'Profile not found');
+    const state = readState();
+    const before = detectDesktopProfile();
+    const sourceProfile = before.profile && profileExists(before.profile)
+      ? before.profile
+      : resolveProfile(null, new URLSearchParams({ profile: state.activeProfile || '' }));
+    const authSeed = await ensureProfileAuthSeeded(body.name, sourceProfile);
+    const result = await startProfileServer(body.name);
+    return sendJson(res, 200, { success: true, ...result, authSeed });
+  }
+  if (method === 'POST' && pathname === '/api/profiles/server/stop') {
+    const body = await readBody(req);
+    if (!profileExists(body.name)) throw fail(404, 'Profile not found');
+    const result = await stopProfileServer(body.name);
+    return sendJson(res, 200, { success: true, ...result });
+  }
   if (method === 'POST' && pathname === '/api/profiles/active') {
     const body = await readBody(req);
     if (!profileExists(body.name)) throw fail(404, 'Profile not found');
@@ -211,6 +234,10 @@ async function handleApi(req, res, url) {
       const state = readState();
       const desktop = await getDesktopStatus();
       if (desktop.profile === name) throw fail(400, 'Cannot delete the profile active in OpenCode Desktop');
+      if (profileExists(name)) {
+        try { await stopProfileServer(name); } catch {}
+        forgetProfileServer(name);
+      }
       deleteProfile(name, { activeProfile: state.activeProfile });
       return sendJson(res, 200, { success: true });
     }

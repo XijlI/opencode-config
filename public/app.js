@@ -1571,6 +1571,67 @@ PAGES.raw = {
 };
 
 /* Profiles */
+function profileServerBlock(profile) {
+  const server = profile.server;
+  if (!server) return '';
+  return `<div class="note mt">
+    <div class="gap-row" style="justify-content:space-between">
+      <span class="tiny muted">Desktop extra server</span>
+      <span class="pill ${server.running ? 'allow' : ''}">${server.running ? 'running' : 'stopped'}${server.running && server.version ? ` · ${esc(String(server.version).replace(/^v/, ''))}` : ''}</span>
+    </div>
+    <dl class="kv mt" style="margin-bottom:0">
+      <dt>Address</dt>
+      <dd class="gap-row" style="flex-wrap:nowrap">
+        <span class="mono" style="overflow-wrap:anywhere">${esc(server.url)}</span>
+        <button class="btn ghost icon sm" type="button" data-copy="${esc(server.url)}" title="Copy address" aria-label="Copy server address" style="margin-left:auto">${icon('copy')}</button>
+      </dd>
+      <dt>Password</dt>
+      <dd class="gap-row" style="flex-wrap:nowrap">
+        <span class="mono" style="overflow-wrap:anywhere">${esc(server.password)}</span>
+        <button class="btn ghost icon sm" type="button" data-copy="${esc(server.password)}" title="Copy password" aria-label="Copy server password" style="margin-left:auto">${icon('copy')}</button>
+      </dd>
+    </dl>
+    <p class="tiny muted" style="margin:8px 0 0">OpenCode Desktop → Settings → Servers → Add server → Localhost, then paste these.</p>
+  </div>`;
+}
+
+function openProfileServerDialog(profile, server) {
+  const url = server?.url || '';
+  const password = server?.password || '';
+  openModal({
+    title: `"${profile}" is running as a server`,
+    subtitle: 'Add it in OpenCode Desktop alongside the local server.',
+    body: `
+      <ol class="server-steps">
+        <li>In OpenCode Desktop open <strong>Settings</strong> → <strong>Servers</strong> → <strong>Add server</strong>.</li>
+        <li>Choose <strong>Localhost</strong> and paste the address and password below (the name is optional).</li>
+        <li>Open a window or project on that server. Its sessions and config come from the <span class="mono">${esc(profile)}</span> profile.</li>
+      </ol>
+      <div class="field mt"><label for="profile-server-url">Server address</label>
+        <div class="gap-row" style="flex-wrap:nowrap">
+          <input id="profile-server-url" class="mono" style="flex:1;min-width:0" type="text" readonly value="${esc(url)}" />
+          <button class="btn sm" type="button" data-modal-copy="${esc(url)}">Copy</button>
+        </div>
+      </div>
+      <div class="field mt"><label for="profile-server-password">Password</label>
+        <div class="gap-row" style="flex-wrap:nowrap">
+          <input id="profile-server-password" class="mono" style="flex:1;min-width:0" type="text" readonly value="${esc(password)}" />
+          <button class="btn sm" type="button" data-modal-copy="${esc(password)}">Copy</button>
+        </div>
+      </div>
+      <p class="tiny muted" style="margin:10px 0 0">The server is a separate process and keeps running whether this GUI is open or closed. It stops when you click <strong>Stop server</strong> or reboot; running it again reuses the same address and password.</p>`,
+    footer: `<button class="btn primary" type="button" data-close>Done</button>`,
+    onMount: (dialog) => {
+      $$('[data-modal-copy]', dialog).forEach((button) => button.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(button.dataset.modalCopy);
+          toast('Copied');
+        } catch { toast('Could not access clipboard', 'error'); }
+      }));
+    },
+  });
+}
+
 PAGES.profiles = {
   async load() { return api('/api/profiles'); },
   render(data) {
@@ -1580,12 +1641,14 @@ PAGES.profiles = {
       const editing = profile.name === data.active;
       const activeInDesktop = profile.name === desktopActive;
       const isDefault = profile.name === 'default';
+      const serverRunning = Boolean(profile.server?.running);
       return `<div class="card" ${activeInDesktop ? 'style="border-color: var(--allow)"' : ''}>
         <div class="card-head">
           <div><h2>${esc(profile.name)}</h2>
             <p class="gap-row" style="margin-top:6px">
               ${activeInDesktop ? '<span class="pill allow">active in Desktop</span>' : ''}
               ${editing ? '<span class="pill accent">editing in GUI</span>' : ''}
+              ${serverRunning ? '<span class="pill accent" title="This profile is running as an extra server you can add in OpenCode Desktop">extra server running</span>' : ''}
               <span class="pill ${profile.isolated ? 'allow' : ''}">${profile.isolated ? 'own config + sessions' : 'real user paths'}</span>
               ${profile.hasConfig ? '' : '<span class="pill ask">no config yet</span>'}
             </p>
@@ -1601,10 +1664,14 @@ PAGES.profiles = {
             <button class="btn ghost icon sm" type="button" data-copy="${esc(profile.launcher)}" title="Copy command" aria-label="Copy command">${icon('copy')}</button>
           </div>
           <div class="path mt" style="overflow-wrap:anywhere">${esc(profile.launcher)}</div></div>
+          ${profileServerBlock(profile)}
         </div>
         <div class="card-foot">
           ${isDefault ? '' : `<button class="btn sm danger icon" type="button" data-delete-profile="${esc(profile.name)}" ${(editing || activeInDesktop) ? 'disabled' : ''} title="${activeInDesktop ? 'Switch Desktop to another profile before deleting' : editing ? 'Editing this profile in the GUI' : 'Delete profile'}" aria-label="Delete profile ${esc(profile.name)}" style="margin-right:auto">${icon('trash')}</button>`}
           ${editing ? '' : `<button class="btn sm" type="button" data-use-profile="${esc(profile.name)}">Edit in GUI</button>`}
+          ${serverRunning
+            ? `<button class="btn sm" type="button" data-stop-profile-server="${esc(profile.name)}" title="Stop the extra server for this profile">Stop server</button>`
+            : `<button class="btn sm" type="button" data-run-profile-server="${esc(profile.name)}" ${activeInDesktop ? 'disabled' : ''} title="${activeInDesktop ? 'This profile is already the local Desktop service; activate another profile to run it alongside' : 'Start this profile as an extra OpenCode server on a fixed local port that you can add in Desktop'}">Run as server</button>`}
           ${activeInDesktop
             ? `<button class="btn sm" type="button" data-activate-desktop="${esc(profile.name)}" data-label="Reload service" title="Restart the background service and reload this profile's config">Reload service</button>`
             : `<button class="btn sm primary" type="button" data-activate-desktop="${esc(profile.name)}" data-label="Activate for Desktop" title="Restart the OpenCode background service with this profile">Activate for Desktop</button>`}
@@ -1618,6 +1685,7 @@ PAGES.profiles = {
       ${pageHead('Profiles', 'Each profile has its own config, skills, MCP servers and session database. Activating a profile restarts the local OpenCode background service with that profile, so OpenCode Desktop reconnects to it.', `<button class="btn primary" type="button" id="new-profile">${icon('plus')} New profile</button>`)}
       <div class="note mb">
         <strong>How activation works.</strong> "Activate for OpenCode Desktop" saves the profile's config/data directories into <span class="mono">service.json</span>, stops the old background service, starts a new one, and waits until it answers. OpenCode Desktop reconnects automatically; if it still shows the old profile, reload its window (Ctrl+R) or run its Reload Configuration command. Sessions are stored per profile, so old sessions stay with their original profile and come back when you switch back. The top-bar <strong>Editing</strong> selector only changes which profile this GUI shows.
+        <br><strong>Using two profiles at once?</strong> Click <strong>Run as server</strong> on another profile card: it starts that profile as a separate local server on a fixed port (4200–4299) with a saved password, without touching the local Desktop service. Add the address and password in OpenCode Desktop under Settings → Servers → Add server → Localhost, and both profiles stay connected side by side.
         ${desktop.service?.url ? `<br><span class="tiny muted">Background service: <span class="mono">${esc(desktop.service.url)}</span> · ${desktop.service.reachable ? 'running' : 'not answering'}${desktop.profile ? ` · profile ${esc(desktop.profile)}` : ''}</span>` : ''}
       </div>
       ${customNote}
@@ -1635,6 +1703,40 @@ PAGES.profiles = {
         await route();
       } catch (error) { toast(error.message, 'error'); button.disabled = false; }
     }));
+    $$('[data-run-profile-server]').forEach((button) => button.addEventListener('click', async () => {
+      const name = button.dataset.runProfileServer;
+      const label = button.textContent;
+      button.disabled = true;
+      button.textContent = 'Starting…';
+      try {
+        const result = await api('/api/profiles/server/start', { method: 'POST', body: { name } });
+        toast(result.alreadyRunning
+          ? `"${name}" is already running at ${result.url}`
+          : `Started "${name}" at ${result.url}. Add it in Desktop under Settings → Servers → Add server.`);
+        await route();
+        openProfileServerDialog(name, result);
+      } catch (error) {
+        toast(error.message, 'error');
+        button.disabled = false;
+        button.textContent = label;
+      }
+    }));
+    $$('[data-stop-profile-server]').forEach((button) => button.addEventListener('click', async () => {
+      const name = button.dataset.stopProfileServer;
+      const ok = await confirmDialog({
+        title: 'Stop profile server?',
+        message: `Stop the extra server for "${name}"? OpenCode Desktop loses connection to it until you run it as a server again.`,
+        confirmLabel: 'Stop server',
+        danger: true,
+      });
+      if (!ok) return;
+      button.disabled = true;
+      try {
+        const result = await api('/api/profiles/server/stop', { method: 'POST', body: { name } });
+        toast(result.stopped ? `Stopped server for "${name}"` : `Server for "${name}" was not running`);
+        await route();
+      } catch (error) { toast(error.message, 'error'); button.disabled = false; }
+    }));
     $$('[data-delete-profile]').forEach((button) => button.addEventListener('click', async () => {
       const name = button.dataset.deleteProfile;
       const ok = await confirmDialog({ title: 'Delete profile?', message: `Delete profile "${name}" with its config and session database? This cannot be undone.`, confirmLabel: 'Delete', danger: true });
@@ -1649,7 +1751,7 @@ PAGES.profiles = {
     $$('[data-copy]').forEach((button) => button.addEventListener('click', async () => {
       try {
         await navigator.clipboard.writeText(button.dataset.copy);
-        toast('Command copied');
+        toast('Copied');
       } catch { toast('Could not access clipboard', 'error'); }
     }));
     $('#new-profile')?.addEventListener('click', () => {

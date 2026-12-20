@@ -1,3 +1,4 @@
+import './isolate-env.mjs';
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -316,6 +317,23 @@ test('skill sources: manage external directories in config skills[]', async () =
   assert.equal(Object.hasOwn(afterCfg.json.config, 'skills'), false);
   const missingDelete = await call('/api/skills/sources', { method: 'DELETE', body: { profile: 'default', entry: external } });
   assert.equal(missingDelete.status, 404);
+});
+
+test('profile server endpoints validate input and expose server status', async () => {
+  const list = await call('/api/profiles');
+  assert.equal(list.status, 200);
+  for (const profile of list.json.profiles) assert.equal(Object.hasOwn(profile, 'server'), true);
+
+  const missingStart = await call('/api/profiles/server/start', { method: 'POST', body: { name: 'missing' } });
+  assert.equal(missingStart.status, 404);
+  const missingStop = await call('/api/profiles/server/stop', { method: 'POST', body: { name: 'missing' } });
+  assert.equal(missingStop.status, 404);
+  const currentStart = await call('/api/profiles/server/start', { method: 'POST', body: { name: 'default' } });
+  assert.equal(currentStart.status, 409);
+  assert.match(currentStart.json.error, /already the local OpenCode Desktop service/);
+  const noopStop = await call('/api/profiles/server/stop', { method: 'POST', body: { name: 'default' } });
+  assert.equal(noopStop.status, 200);
+  assert.equal(noopStop.json.stopped, false);
 });
 
 test('rejects cross-origin mutations and unknown API paths', async () => {
