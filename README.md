@@ -71,16 +71,26 @@ For isolated CLI-only runs without touching the desktop service, `opencode --sta
 
 OpenCode Desktop's local server is one shared background service, so two Desktop windows on the local server both use the active profile. To use another profile alongside it, click **Run as server** on its card on the **Profiles** page:
 
-1. The app starts a separate `opencode serve --hostname 127.0.0.1 --port <port>` for that profile, detached from this GUI, with the profile's `XDG_*` dirs and its own saved password. It does not edit `service.json` or restart the desktop service.
+1. The app starts a separate `opencode serve --hostname 127.0.0.1 --port <port>` for that profile, detached from this GUI, with the profile's `XDG_*` dirs and its own saved password. It does not edit `service.json` or restart the desktop service. To reach it from other devices on your LAN, tick **Listen on LAN (0.0.0.0)** on the profile card before starting (stop the server first to change it); the saved host is stored per profile and the password is still required.
 2. The port is fixed in the range 4200–4299: it prefers a deterministic port per profile name and avoids other extra profile servers and busy ports. The port and password are stored in `~/.config/opencode-config/servers.json`, so stopping, restarting and reloading the GUI reuse the same address and password (Desktop's saved server keeps working).
-3. Open the server address (`http://127.0.0.1:<port>`) in your browser. The page asks for a pairing link by default; select **Use password** instead — the address is filled in automatically — paste the password, and connect. You are now in that profile's server, with its own sessions and config alongside the active Desktop profile. (You can also add the same address and password in OpenCode Desktop under **Settings → Servers → Add server**.)
+3. Open the server address (`http://127.0.0.1:<port>`, or the LAN address shown when LAN listening is enabled) in your browser. The page asks for a pairing link by default; select **Use password** instead — the address is filled in automatically — paste the password, and connect. You are now in that profile's server, with its own sessions and config alongside the active Desktop profile. (You can also add the same address and password in OpenCode Desktop under **Settings → Servers → Add server**.)
 4. **Stop server** stops the process (keeping its port/password for next time); deleting the profile also stops it and forgets its settings. A profile that is currently the local Desktop profile can't be run as an extra server — activate another profile for the local service first.
 
 The extra server is a detached process: it survives closing this GUI or the Desktop app, but not a reboot; click **Run as server** again after a reboot. It prefers the `opencode-cli.exe` bundled with OpenCode Desktop so its version matches Desktop (override with `OPENCODE_SERVER_BIN`), and provider credentials are seeded into the profile first if it hasn't been done yet.
 
+### Sharing the active Desktop profile on LAN
+
+The profile currently active in Desktop can't run as an extra server, so the **Profiles** page has a separate **Share active Desktop profile on LAN** switch:
+
+1. Turn the switch on. OpenCode Config starts a reverse proxy on `0.0.0.0:4340–4349` (reusing its saved port from `~/.config/opencode-config/desktop-share.json`; the next free port in that range is used if it is busy) and forwards requests to Desktop's registered background service on `127.0.0.1`.
+2. The card lists the detected LAN addresses, labelled by adapter type and name (Wi-Fi, Ethernet, VPN, Virtual, etc.), along with the active service password. Wi-Fi/Ethernet adapters are shown first. Each adapter has its own switch: turn one off to block LAN access on that address (for example, disable Radmin VPN, aTrust, or VMware adapters). Blocking is immediate and also closes existing connections on that local address; the setting is saved and preserved across restarts. The `127.0.0.1` address on this PC always stays available.
+3. On another device, open an enabled LAN address, choose **Use password**, paste the password, and connect. Devices on the same VPN can also reach an enabled VPN adapter's address when the VPN allows peer traffic. The password is still enforced by OpenCode; the proxy does not bypass it.
+4. The proxy follows whichever profile is active in Desktop, including after **Activate for Desktop**. Keep the OpenCode Config GUI open while sharing; the listener stops when the GUI closes and is restarted automatically the next time the GUI starts if it was left enabled.
+5. Allow TCP port `4340–4349` (or the saved port shown) through your firewall for other devices to connect. Traffic is plain HTTP on your LAN, so use this only on networks you trust.
+
 ## Security
 
-- Binds `127.0.0.1` only.
+- The GUI binds `127.0.0.1` only. Extra profile servers default to `127.0.0.1`; **Listen on LAN (0.0.0.0)** explicitly opts a profile's server into listening on all interfaces, and its password is still required. The **Share active Desktop profile on LAN** switch explicitly opts a reverse proxy to the active Desktop service into listening on `0.0.0.0`; it forwards only to the loopback-only Desktop service, the password is still required, and each detected adapter address can be individually blocked from the Profiles page (blocked addresses are dropped at connection time). Allow the chosen port through your firewall if other devices cannot connect.
 - Mutating API calls reject non-localhost `Origin` headers.
 - Static file serving prevents path traversal.
 - No telemetry, no remote calls except when you explicitly click a button that runs the local `opencode` CLI.
@@ -117,6 +127,9 @@ src/
   cli-config.mjs       cli.json
   effective.mjs        config stack merge + warnings
   opencode.mjs         version, verify, skill drafting via CLI
+  profile-servers.mjs  extra profile servers (opencode serve) and LAN binding
+  desktop-share.mjs    LAN reverse proxy for the active Desktop service
+  desktop.mjs          Desktop service detection + profile activation
 public/                zero-build vanilla JS/CSS UI
 bin/ocp.mjs            profile launcher
 ocp.cmd / ocp          launcher wrappers

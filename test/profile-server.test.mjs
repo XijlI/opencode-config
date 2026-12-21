@@ -8,7 +8,8 @@ import { createProfile } from '../src/profiles.mjs';
 import { profilePaths } from '../src/paths.mjs';
 import {
   startProfileServer, stopProfileServer, getProfileServerStatuses,
-  readProfileServers, forgetProfileServer, profileServersFile, resolveProfileServerBin,
+  readProfileServers, readProfileServerHosts, setProfileServerHost,
+  forgetProfileServer, profileServersFile, resolveProfileServerBin,
   PROFILE_SERVER_PORT_BASE, PROFILE_SERVER_PORT_SPAN,
 } from '../src/profile-servers.mjs';
 
@@ -193,11 +194,73 @@ test('startProfileServer rejects unknown profiles and the active local Desktop p
   assert.equal(h.state.spawns.length, 0);
 });
 
+test('startProfileServer can opt into listening on 0.0.0.0 and saves the host per profile', async () => {
+  const h = harness();
+  const result = await startProfileServer('work', options(h, { host: '0.0.0.0' }));
+  assert.equal(result.host, '0.0.0.0');
+  assert.equal(result.lan, true);
+  assert.equal(result.url, `http://127.0.0.1:${result.port}`);
+  assert.equal(result.bindUrl, `http://0.0.0.0:${result.port}`);
+  assert.ok(Array.isArray(result.lanUrls));
+  assert.deepEqual(h.state.spawns[0].args, ['serve', '--hostname', '0.0.0.0', '--port', String(result.port)]);
+  assert.equal(readProfileServers().work.host, '0.0.0.0');
+  assert.equal(readProfileServerHosts().work, '0.0.0.0');
+
+  const again = await startProfileServer('work', options(h));
+  assert.equal(again.alreadyRunning, true);
+  assert.equal(again.host, '0.0.0.0');
+  assert.equal(h.state.spawns.length, 1);
+
+  await assert.rejects(
+    () => startProfileServer('work', options(h, { host: '127.0.0.1' })),
+    (error) => error.statusCode === 409 && /already running on 0\.0\.0\.0/.test(error.message),
+  );
+
+  await stopProfileServer('work', { env: process.env, probe: h.probe, kill: h.kill });
+  const local = await startProfileServer('work', options(h, { host: '127.0.0.1' }));
+  assert.equal(local.host, '127.0.0.1');
+  assert.equal(local.lan, false);
+  assert.deepEqual(local.lanUrls, []);
+  assert.deepEqual(h.state.spawns[1].args, ['serve', '--hostname', '127.0.0.1', '--port', String(local.port)]);
+});
+
+test('setProfileServerHost persists preferences before the first start and rejects changes while running', async () => {
+  const h = harness();
+  await assert.rejects(
+    () => setProfileServerHost('work', '10.0.0.1', { env: process.env, probe: h.probe }),
+    (error) => error.statusCode === 400,
+  );
+  await assert.rejects(
+    () => setProfileServerHost('missing', '0.0.0.0', { env: process.env, probe: h.probe }),
+    (error) => error.statusCode === 404,
+  );
+
+  const saved = await setProfileServerHost('work', '0.0.0.0', { env: process.env, probe: h.probe });
+  assert.equal(saved.host, '0.0.0.0');
+  assert.equal(Object.keys(readProfileServers()).length, 0);
+  assert.equal(readProfileServerHosts().work, '0.0.0.0');
+
+  const started = await startProfileServer('work', options(h));
+  assert.equal(started.host, '0.0.0.0');
+  assert.deepEqual(h.state.spawns[0].args, ['serve', '--hostname', '0.0.0.0', '--port', String(started.port)]);
+
+  await assert.rejects(
+    () => setProfileServerHost('work', '127.0.0.1', { env: process.env, probe: h.probe }),
+    (error) => error.statusCode === 409 && /Stop the server/.test(error.message),
+  );
+
+  await stopProfileServer('work', { env: process.env, probe: h.probe, kill: h.kill });
+  const changed = await setProfileServerHost('work', '127.0.0.1', { env: process.env, probe: h.probe });
+  assert.equal(changed.host, '127.0.0.1');
+  assert.equal(readProfileServers().work.host, '127.0.0.1');
+});
+
 test('forgetProfileServer removes saved settings and resolveProfileServerBin honours OPENCODE_SERVER_BIN', async () => {
   const h = harness();
   await startProfileServer('work', options(h));
   assert.equal(forgetProfileServer('work'), true);
   assert.equal(readProfileServers().work, undefined);
+  assert.equal(readProfileServerHosts().work, undefined);
   assert.equal(forgetProfileServer('work'), false);
   assert.equal(resolveProfileServerBin({ ...process.env, OPENCODE_SERVER_BIN: '/custom/opencode' }), '/custom/opencode');
 });

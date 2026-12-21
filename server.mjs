@@ -16,7 +16,14 @@ import { readCliConfig, writeCliConfig } from './src/cli-config.mjs';
 import { buildEffectiveConfig } from './src/effective.mjs';
 import { opencodeVersion, verifyWithOpenCode, authorSkillWithOpenCode, seedProfileAuth } from './src/opencode.mjs';
 import { getDesktopStatus, detectDesktopProfile, activateDesktopProfile } from './src/desktop.mjs';
-import { startProfileServer, stopProfileServer, getProfileServerStatuses, forgetProfileServer } from './src/profile-servers.mjs';
+import {
+  startProfileServer, stopProfileServer, getProfileServerStatuses, forgetProfileServer,
+  readProfileServerHosts, setProfileServerHost, normalizeServerHost, PROFILE_SERVER_HOST,
+} from './src/profile-servers.mjs';
+import {
+  getDesktopShareStatus, startDesktopShare, stopDesktopShare, resumeDesktopShare,
+  setDesktopShareAddressEnabled,
+} from './src/desktop-share.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -164,16 +171,46 @@ async function handleApi(req, res, url) {
   if (method === 'GET' && pathname === '/api/profiles') {
     const state = readState();
     const [desktop, servers] = await Promise.all([getDesktopStatus(), getProfileServerStatuses()]);
+    const hosts = readProfileServerHosts();
     return sendJson(res, 200, {
       active: state.activeProfile,
       desktopActive: desktop.profile,
       desktop,
+      desktopShare: getDesktopShareStatus(),
       profiles: listProfiles().map((profile) => ({
         ...profile,
         launcher: launcherCommand(profile.name),
         server: servers[profile.name] || null,
+        serverHost: servers[profile.name]?.host || hosts[profile.name] || PROFILE_SERVER_HOST,
       })),
     });
+  }
+  if (method === 'GET' && pathname === '/api/desktop-share') {
+    return sendJson(res, 200, getDesktopShareStatus());
+  }
+  if (method === 'POST' && pathname === '/api/desktop-share/start') {
+    const body = await readBody(req);
+    let port;
+    if (body.port !== undefined) {
+      port = Number(body.port);
+      if (!Number.isInteger(port) || port < 1 || port > 65535) {
+        throw fail(400, 'Port must be an integer from 1 to 65535');
+      }
+    }
+    const result = await startDesktopShare(port === undefined ? {} : { port });
+    return sendJson(res, 200, { success: true, ...result });
+  }
+  if (method === 'POST' && pathname === '/api/desktop-share/stop') {
+    const result = await stopDesktopShare();
+    return sendJson(res, 200, { success: true, ...result });
+  }
+  if (method === 'POST' && pathname === '/api/desktop-share/addresses') {
+    const body = await readBody(req);
+    if (typeof body.address !== 'string' || typeof body.enabled !== 'boolean') {
+      throw fail(400, 'address and enabled are required');
+    }
+    const result = await setDesktopShareAddressEnabled(body.address, body.enabled);
+    return sendJson(res, 200, { success: true, ...result });
   }
   if (method === 'POST' && pathname === '/api/profiles') {
     const body = await readBody(req);
@@ -199,14 +236,21 @@ async function handleApi(req, res, url) {
   if (method === 'POST' && pathname === '/api/profiles/server/start') {
     const body = await readBody(req);
     if (!profileExists(body.name)) throw fail(404, 'Profile not found');
+    const host = body.host === undefined ? undefined : normalizeServerHost(body.host);
     const state = readState();
     const before = detectDesktopProfile();
     const sourceProfile = before.profile && profileExists(before.profile)
       ? before.profile
       : resolveProfile(null, new URLSearchParams({ profile: state.activeProfile || '' }));
     const authSeed = await ensureProfileAuthSeeded(body.name, sourceProfile);
-    const result = await startProfileServer(body.name);
+    const result = await startProfileServer(body.name, host === undefined ? {} : { host });
     return sendJson(res, 200, { success: true, ...result, authSeed });
+  }
+  if (method === 'POST' && pathname === '/api/profiles/server/host') {
+    const body = await readBody(req);
+    if (!profileExists(body.name)) throw fail(404, 'Profile not found');
+    const result = await setProfileServerHost(body.name, body.host);
+    return sendJson(res, 200, { success: true, ...result });
   }
   if (method === 'POST' && pathname === '/api/profiles/server/stop') {
     const body = await readBody(req);
@@ -690,6 +734,12 @@ export async function startServer({ port } = {}) {
   const server = createApp();
   const startPort = Number(port || process.env.PORT || 4310);
   const actualPort = await listenWithFallback(server, startPort);
+  try {
+    const share = await resumeDesktopShare();
+    if (share.running) console.log(`  Desktop profile LAN share: http://0.0.0.0:${share.port}`);
+  } catch (error) {
+    console.error('Failed to restore Desktop profile LAN share:', error.message);
+  }
   return { server, port: actualPort, url: `http://127.0.0.1:${actualPort}` };
 }
 

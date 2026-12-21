@@ -323,6 +323,26 @@ test('profile server endpoints validate input and expose server status', async (
   const list = await call('/api/profiles');
   assert.equal(list.status, 200);
   for (const profile of list.json.profiles) assert.equal(Object.hasOwn(profile, 'server'), true);
+  assert.equal(Object.hasOwn(list.json, 'desktopShare'), true);
+  assert.equal(list.json.desktopShare.running, false);
+  const shareStatus = await call('/api/desktop-share');
+  assert.equal(shareStatus.status, 200);
+  assert.equal(shareStatus.json.running, false);
+  const badShareStart = await call('/api/desktop-share/start', { method: 'POST', body: { port: 70000 } });
+  assert.equal(badShareStart.status, 400);
+  const stopShare = await call('/api/desktop-share/stop', { method: 'POST', body: {} });
+  assert.equal(stopShare.status, 200);
+  assert.equal(stopShare.json.running, false);
+  const badAddress = await call('/api/desktop-share/addresses', { method: 'POST', body: { address: 'not-an-ip', enabled: false } });
+  assert.equal(badAddress.status, 400);
+  const loopbackAddress = await call('/api/desktop-share/addresses', { method: 'POST', body: { address: '127.0.0.1', enabled: false } });
+  assert.equal(loopbackAddress.status, 400);
+  const toggledOff = await call('/api/desktop-share/addresses', { method: 'POST', body: { address: '203.0.113.9', enabled: false } });
+  assert.equal(toggledOff.status, 200);
+  assert.ok(toggledOff.json.disabledAddresses.includes('203.0.113.9'));
+  const toggledOn = await call('/api/desktop-share/addresses', { method: 'POST', body: { address: '203.0.113.9', enabled: true } });
+  assert.equal(toggledOn.status, 200);
+  assert.equal(toggledOn.json.disabledAddresses.includes('203.0.113.9'), false);
 
   const missingStart = await call('/api/profiles/server/start', { method: 'POST', body: { name: 'missing' } });
   assert.equal(missingStart.status, 404);
@@ -331,9 +351,24 @@ test('profile server endpoints validate input and expose server status', async (
   const currentStart = await call('/api/profiles/server/start', { method: 'POST', body: { name: 'default' } });
   assert.equal(currentStart.status, 409);
   assert.match(currentStart.json.error, /already the local OpenCode Desktop service/);
+  const badHostStart = await call('/api/profiles/server/start', { method: 'POST', body: { name: 'default', host: '192.168.1.5' } });
+  assert.equal(badHostStart.status, 400);
+  const missingHostProfile = await call('/api/profiles/server/host', { method: 'POST', body: { name: 'missing', host: '0.0.0.0' } });
+  assert.equal(missingHostProfile.status, 404);
   const noopStop = await call('/api/profiles/server/stop', { method: 'POST', body: { name: 'default' } });
   assert.equal(noopStop.status, 200);
   assert.equal(noopStop.json.stopped, false);
+
+  const created = await call('/api/profiles', { method: 'POST', body: { name: 'lan-pref' } });
+  assert.equal(created.status, 201);
+  const savedHost = await call('/api/profiles/server/host', { method: 'POST', body: { name: 'lan-pref', host: '0.0.0.0' } });
+  assert.equal(savedHost.status, 200);
+  assert.equal(savedHost.json.host, '0.0.0.0');
+  const afterHost = await call('/api/profiles');
+  assert.equal(afterHost.json.profiles.find((profile) => profile.name === 'lan-pref').serverHost, '0.0.0.0');
+  const badHost = await call('/api/profiles/server/host', { method: 'POST', body: { name: 'lan-pref', host: 'example.com' } });
+  assert.equal(badHost.status, 400);
+  await call('/api/profiles/lan-pref/delete', { method: 'POST', body: {} });
 });
 
 test('rejects cross-origin mutations and unknown API paths', async () => {

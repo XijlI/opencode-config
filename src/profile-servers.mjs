@@ -8,9 +8,60 @@ import { DEFAULT_PROFILE, homeDir, profileEnv, profileNameOk, profilePaths } fro
 import { resolveOpencodeBin } from './opencode.mjs';
 import { detectDesktopProfile, probeService } from './desktop.mjs';
 
-const SERVER_HOST = '127.0.0.1';
+export const PROFILE_SERVER_HOST = '127.0.0.1';
+export const PROFILE_SERVER_LAN_HOST = '0.0.0.0';
+const SERVER_HOST = PROFILE_SERVER_HOST;
 export const PROFILE_SERVER_PORT_BASE = 4200;
 export const PROFILE_SERVER_PORT_SPAN = 100;
+
+export function normalizeServerHost(host) {
+  if (host === undefined || host === null || host === '') return PROFILE_SERVER_HOST;
+  if (host === PROFILE_SERVER_HOST || host === PROFILE_SERVER_LAN_HOST) return host;
+  throw Object.assign(new Error('Server host must be 127.0.0.1 or 0.0.0.0'), { statusCode: 400 });
+}
+
+function storedHost(value) {
+  return value === PROFILE_SERVER_HOST || value === PROFILE_SERVER_LAN_HOST ? value : null;
+}
+
+function interfaceKind(name) {
+  const value = String(name || '').toLowerCase();
+  if (/wi-?fi|wlan|wireless/.test(value)) return 'wifi';
+  if (/ethernet|local area connection|^eth\d|^en\d|^enp/.test(value)) return 'ethernet';
+  if (/radmin|atrust|vnic|vpn|wireguard|tailscale|zerotier|wintun|openvpn|anyconnect|globalprotect|fortinet|softether|hamachi|nordlynx|warp|^tun\d|^tap\d|^wg\d/.test(value)) return 'vpn';
+  if (/vmware|vmnet|virtualbox|vbox|hyper-v|vethernet|docker|wsl|loopback|br-|veth/.test(value)) return 'virtual';
+  return 'other';
+}
+
+const INTERFACE_KIND_ORDER = { wifi: 0, ethernet: 1, other: 2, vpn: 3, virtual: 4 };
+
+/** Non-loopback IPv4 addresses on this machine, labelled and sorted with physical adapters first. */
+export function listLanAddresses(port) {
+  const entries = [];
+  const seen = new Set();
+  for (const [name, list] of Object.entries(os.networkInterfaces())) {
+    for (const info of list || []) {
+      if (!((info?.family === 'IPv4' || info?.family === 4) && !info.internal && info.address)) continue;
+      if (seen.has(info.address)) continue;
+      seen.add(info.address);
+      entries.push({
+        interface: name,
+        address: info.address,
+        url: `http://${info.address}:${port}`,
+        kind: interfaceKind(name),
+      });
+    }
+  }
+  return entries.sort((a, b) => (
+    INTERFACE_KIND_ORDER[a.kind] - INTERFACE_KIND_ORDER[b.kind]
+    || a.interface.localeCompare(b.interface)
+    || a.address.localeCompare(b.address)
+  ));
+}
+
+export function lanServerUrls(port) {
+  return listLanAddresses(port).map((entry) => entry.url);
+}
 
 function homeOf(env) {
   return env.HOME || env.USERPROFILE || os.homedir();
@@ -29,34 +80,54 @@ export function profileServersFile(env = process.env) {
   return path.join(homeOf(env), '.config', 'opencode-config', 'servers.json');
 }
 
-export function readProfileServers(env = process.env) {
+function readServersDoc(env = process.env) {
   let parsed = null;
   try { parsed = JSON.parse(fs.readFileSync(profileServersFile(env), 'utf8')); } catch { parsed = null; }
-  const entries = {};
-  if (!isObject(parsed?.profiles)) return entries;
-  for (const [name, entry] of Object.entries(parsed.profiles)) {
-    if (!profileNameOk(name) || !isObject(entry)) continue;
-    const port = Number(entry.port);
-    if (!Number.isInteger(port) || port < 1 || port > 65535) continue;
-    if (typeof entry.password !== 'string' || !entry.password) continue;
-    entries[name] = {
-      port,
-      password: entry.password,
-      pid: Number.isInteger(entry.pid) && entry.pid > 0 ? entry.pid : null,
-      startedAt: typeof entry.startedAt === 'string' ? entry.startedAt : null,
-      version: typeof entry.version === 'string' ? entry.version : null,
-    };
+  const hosts = {};
+  if (isObject(parsed?.hosts)) {
+    for (const [name, value] of Object.entries(parsed.hosts)) {
+      const host = storedHost(value);
+      if (profileNameOk(name) && host) hosts[name] = host;
+    }
   }
-  return entries;
+  const profiles = {};
+  if (isObject(parsed?.profiles)) {
+    for (const [name, entry] of Object.entries(parsed.profiles)) {
+      if (!profileNameOk(name) || !isObject(entry)) continue;
+      const port = Number(entry.port);
+      if (!Number.isInteger(port) || port < 1 || port > 65535) continue;
+      if (typeof entry.password !== 'string' || !entry.password) continue;
+      profiles[name] = {
+        port,
+        password: entry.password,
+        host: storedHost(entry.host) || hosts[name] || SERVER_HOST,
+        pid: Number.isInteger(entry.pid) && entry.pid > 0 ? entry.pid : null,
+        startedAt: typeof entry.startedAt === 'string' ? entry.startedAt : null,
+        version: typeof entry.version === 'string' ? entry.version : null,
+      };
+    }
+  }
+  return { profiles, hosts };
 }
 
-function writeProfileServers(entries, env = process.env) {
+function writeServersDoc(doc, env = process.env) {
   const file = profileServersFile(env);
   const dir = path.dirname(file);
   fs.mkdirSync(dir, { recursive: true });
   const tmp = path.join(dir, `.servers.${process.pid}.tmp`);
-  fs.writeFileSync(tmp, JSON.stringify({ version: 1, profiles: entries }, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
+  const output = { version: 1, profiles: doc.profiles };
+  if (Object.keys(doc.hosts).length) output.hosts = doc.hosts;
+  fs.writeFileSync(tmp, JSON.stringify(output, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
   fs.renameSync(tmp, file);
+}
+
+export function readProfileServers(env = process.env) {
+  return readServersDoc(env).profiles;
+}
+
+/** Saved per-profile bind host preferences, including profiles not started yet. */
+export function readProfileServerHosts(env = process.env) {
+  return readServersDoc(env).hosts;
 }
 
 function profileExistsIn(name, env = process.env) {
@@ -166,11 +237,18 @@ function spawnDetached(bin, args, env, options = {}) {
 }
 
 function publicInfo(name, entry, { running, pid, version, error, alreadyRunning } = {}) {
+  const host = entry.host || SERVER_HOST;
+  const lanAddresses = host === PROFILE_SERVER_LAN_HOST ? listLanAddresses(entry.port) : [];
   return {
     ok: true,
     profile: name,
     port: entry.port,
+    host,
     url: `http://${SERVER_HOST}:${entry.port}`,
+    bindUrl: `http://${host}:${entry.port}`,
+    lanUrls: lanAddresses.map((item) => item.url),
+    lanAddresses,
+    lan: host === PROFILE_SERVER_LAN_HOST,
     password: entry.password,
     running: Boolean(running),
     pid: running && Number.isInteger(pid) ? pid : null,
@@ -178,6 +256,29 @@ function publicInfo(name, entry, { running, pid, version, error, alreadyRunning 
     error: running ? null : (error || null),
     ...(alreadyRunning === undefined ? {} : { alreadyRunning }),
   };
+}
+
+/** Save a profile's bind host for future starts, or update it while its server is stopped. */
+export async function setProfileServerHost(name, host, options = {}) {
+  const env = options.env || process.env;
+  if (!profileNameOk(name) || !profileExistsIn(name, env)) {
+    throw Object.assign(new Error('Profile not found'), { statusCode: 404 });
+  }
+  const nextHost = normalizeServerHost(host);
+  const doc = readServersDoc(env);
+  const entry = doc.profiles[name];
+  if (entry) {
+    const probe = options.probe || ((item) => probeProfileServer(item.port, item.password, options.probeTimeoutMs ?? 1200));
+    let current = null;
+    try { current = await probe({ ...entry }); } catch { current = null; }
+    if (current?.ok && entry.host !== nextHost) {
+      throw Object.assign(new Error('Stop the server before changing its bind address.'), { statusCode: 409 });
+    }
+    if (entry.host !== nextHost) doc.profiles[name] = { ...entry, host: nextHost };
+  }
+  doc.hosts[name] = nextHost;
+  writeServersDoc(doc, env);
+  return { ok: true, profile: name, host: nextHost };
 }
 
 /** Status of every profile that has extra-server settings, probed in parallel. */
@@ -218,25 +319,37 @@ export async function startProfileServer(name, options = {}) {
     );
   }
 
-  const entries = readProfileServers(env);
+  const doc = readServersDoc(env);
+  const entries = doc.profiles;
   const existing = entries[name];
+  const requestedHost = options.host !== undefined ? normalizeServerHost(options.host) : null;
+  const desiredHost = requestedHost || existing?.host || doc.hosts[name] || SERVER_HOST;
   const probe = options.probe || ((item) => probeProfileServer(item.port, item.password, item.timeoutMs ?? 1200));
-  const isFree = options.isPortFree || isPortFree;
   const kill = options.kill || defaultKillPid;
   const timeoutMs = options.probeTimeoutMs ?? 15_000;
   const pollIntervalMs = options.pollIntervalMs ?? 250;
+  const isFree = options.isPortFree
+    ? (port) => options.isPortFree(port, desiredHost)
+    : (port) => isPortFree(port, desiredHost);
 
   if (existing) {
     let current;
     try { current = await probe({ ...existing, timeoutMs: 1200 }); } catch { current = null; }
     if (current?.ok) {
+      if (existing.host !== desiredHost) {
+        throw Object.assign(
+          new Error(`The server for profile "${name}" is already running on ${existing.host}. Stop it before changing its bind address to ${desiredHost}.`),
+          { statusCode: 409 },
+        );
+      }
       const info = current.info || {};
       entries[name] = {
         ...existing,
         pid: Number.isInteger(info.pid) ? info.pid : existing.pid,
         version: typeof info.version === 'string' ? info.version : existing.version,
       };
-      writeProfileServers(entries, env);
+      doc.hosts[name] = desiredHost;
+      writeServersDoc(doc, env);
       return publicInfo(name, entries[name], {
         running: true,
         pid: entries[name].pid,
@@ -255,11 +368,20 @@ export async function startProfileServer(name, options = {}) {
     ? existing.password
     : crypto.randomBytes(32).toString('base64url');
 
-  entries[name] = { ...(existing || {}), port, password, pid: null, startedAt: existing?.startedAt || null, version: existing?.version || null };
-  writeProfileServers(entries, env);
+  entries[name] = {
+    ...(existing || {}),
+    port,
+    password,
+    host: desiredHost,
+    pid: null,
+    startedAt: existing?.startedAt || null,
+    version: existing?.version || null,
+  };
+  doc.hosts[name] = desiredHost;
+  writeServersDoc(doc, env);
 
   const bin = options.bin || resolveProfileServerBin(env);
-  const args = ['serve', '--hostname', SERVER_HOST, '--port', String(port)];
+  const args = ['serve', '--hostname', desiredHost, '--port', String(port)];
   let child;
   try {
     child = await spawnDetached(bin, args, serverEnv(name, password, env), { spawn: options.spawn });
@@ -278,7 +400,7 @@ export async function startProfileServer(name, options = {}) {
   if (!last?.ok) {
     if (child?.pid) kill(child.pid);
     entries[name] = { ...entries[name], pid: null };
-    writeProfileServers(entries, env);
+    writeServersDoc(doc, env);
     throw Object.assign(
       new Error(`The server for profile "${name}" did not answer on http://${SERVER_HOST}:${port}${last?.error ? ` (${last.error})` : ''}`),
       { statusCode: 502 },
@@ -292,7 +414,7 @@ export async function startProfileServer(name, options = {}) {
     startedAt: new Date().toISOString(),
     version: typeof info.version === 'string' ? info.version : entries[name].version,
   };
-  writeProfileServers(entries, env);
+  writeServersDoc(doc, env);
   return publicInfo(name, entries[name], {
     running: true,
     pid: entries[name].pid,
@@ -305,9 +427,18 @@ export async function startProfileServer(name, options = {}) {
 export async function stopProfileServer(name, options = {}) {
   const env = options.env || process.env;
   if (!profileNameOk(name)) throw Object.assign(new Error('Invalid profile name'), { statusCode: 400 });
-  const entries = readProfileServers(env);
+  const doc = readServersDoc(env);
+  const entries = doc.profiles;
   const entry = entries[name];
-  if (!entry) return { ok: true, profile: name, stopped: false, wasRunning: false };
+  if (!entry) {
+    return {
+      ok: true,
+      profile: name,
+      stopped: false,
+      wasRunning: false,
+      host: doc.hosts[name] || SERVER_HOST,
+    };
+  }
   const probe = options.probe || ((item) => probeProfileServer(item.port, item.password, 1200));
   const kill = options.kill || defaultKillPid;
   let current;
@@ -320,22 +451,30 @@ export async function stopProfileServer(name, options = {}) {
     stopped = true;
   }
   entries[name] = { ...entry, pid: null };
-  writeProfileServers(entries, env);
+  writeServersDoc(doc, env);
+  const lanAddresses = entry.host === PROFILE_SERVER_LAN_HOST ? listLanAddresses(entry.port) : [];
   return {
     ok: true,
     profile: name,
     stopped,
     wasRunning: running,
     port: entry.port,
+    host: entry.host || SERVER_HOST,
     url: `http://${SERVER_HOST}:${entry.port}`,
+    bindUrl: `http://${entry.host || SERVER_HOST}:${entry.port}`,
+    lanUrls: lanAddresses.map((item) => item.url),
+    lanAddresses,
   };
 }
 
 /** Remove a profile's extra-server settings (used when the profile is deleted). */
 export function forgetProfileServer(name, env = process.env) {
-  const entries = readProfileServers(env);
-  if (!Object.hasOwn(entries, name)) return false;
-  delete entries[name];
-  writeProfileServers(entries, env);
+  const doc = readServersDoc(env);
+  const hadProfile = Object.hasOwn(doc.profiles, name);
+  const hadHost = Object.hasOwn(doc.hosts, name);
+  if (!hadProfile && !hadHost) return false;
+  delete doc.profiles[name];
+  delete doc.hosts[name];
+  writeServersDoc(doc, env);
   return true;
 }

@@ -1574,17 +1574,34 @@ PAGES.raw = {
 function profileServerBlock(profile) {
   const server = profile.server;
   if (!server) return '';
+  const lan = server.host === '0.0.0.0';
+  const lanUrls = Array.isArray(server.lanUrls) ? server.lanUrls : [];
+  const lanAddresses = Array.isArray(server.lanAddresses)
+    ? server.lanAddresses
+    : lanUrls.map((url) => ({ url, interface: '', kind: 'other' }));
+  const lanRows = lan
+    ? (lanAddresses.length
+      ? lanAddresses.map((item) => `<dt>${esc(ADAPTER_KIND_LABELS[item.kind] || 'LAN')}${item.interface ? ` · ${esc(item.interface)}` : ''}</dt>
+      <dd class="gap-row" style="flex-wrap:nowrap">
+        <span class="mono" style="overflow-wrap:anywhere">${esc(item.url)}</span>
+        <button class="btn ghost icon sm" type="button" data-copy="${esc(item.url)}" title="Copy LAN address" aria-label="Copy LAN server address" style="margin-left:auto">${icon('copy')}</button>
+      </dd>`).join('')
+      : `<dt>LAN address</dt><dd class="muted">No LAN IPv4 address detected. Check this PC's network connection, or use its LAN IP with port ${esc(server.port)}.</dd>`)
+    : '';
   return `<div class="note mt">
     <div class="gap-row" style="justify-content:space-between">
       <span class="tiny muted">Desktop extra server</span>
       <span class="pill ${server.running ? 'allow' : ''}">${server.running ? 'running' : 'stopped'}${server.running && server.version ? ` · ${esc(String(server.version).replace(/^v/, ''))}` : ''}</span>
     </div>
     <dl class="kv mt" style="margin-bottom:0">
+      <dt>Listen</dt>
+      <dd>${lan ? 'All interfaces (<span class="mono">0.0.0.0</span>) — other devices on your LAN can connect with the password' : 'This PC only (<span class="mono">127.0.0.1</span>)'}</dd>
       <dt>Address</dt>
       <dd class="gap-row" style="flex-wrap:nowrap">
         <span class="mono" style="overflow-wrap:anywhere">${esc(server.url)}</span>
         <button class="btn ghost icon sm" type="button" data-copy="${esc(server.url)}" title="Copy address" aria-label="Copy server address" style="margin-left:auto">${icon('copy')}</button>
       </dd>
+      ${lanRows}
       <dt>Password</dt>
       <dd class="gap-row" style="flex-wrap:nowrap">
         <span class="mono" style="overflow-wrap:anywhere">${esc(server.password)}</span>
@@ -1598,21 +1615,40 @@ function profileServerBlock(profile) {
 function openProfileServerDialog(profile, server) {
   const url = server?.url || '';
   const password = server?.password || '';
+  const lanUrls = Array.isArray(server?.lanUrls) ? server.lanUrls : [];
+  const lanAddresses = Array.isArray(server?.lanAddresses)
+    ? server.lanAddresses
+    : lanUrls.map((url) => ({ url, interface: '', kind: 'other' }));
+  const addresses = [
+    { id: 'profile-server-url', label: 'Server address (this PC)', value: url },
+    ...lanAddresses.map((item, index) => ({
+      id: `profile-server-lan-${index}`,
+      label: `LAN address — ${ADAPTER_KIND_LABELS[item.kind] || 'Network'}${item.interface ? ` (${item.interface})` : ''}`,
+      value: item.url,
+    })),
+  ];
+  const addressFields = addresses.map(({ id, label, value }) => `
+      <div class="field mt"><label for="${id}">${label}</label>
+        <div class="gap-row" style="flex-wrap:nowrap">
+          <input id="${id}" class="mono" style="flex:1;min-width:0" type="text" readonly value="${esc(value)}" />
+          <button class="btn sm" type="button" data-modal-copy="${esc(value)}">Copy</button>
+        </div>
+      </div>`).join('');
+  const lanWarning = server?.host === '0.0.0.0' && !lanAddresses.length
+    ? '<div class="note warn mt">The server is listening on all interfaces (0.0.0.0), but no LAN IPv4 address was detected. Use this PC\'s LAN IP and the port above.</div>'
+    : '';
   openModal({
     title: `"${profile}" is running as a server`,
-    subtitle: 'Open it in your browser alongside the local Desktop server.',
+    subtitle: server?.host === '0.0.0.0'
+      ? 'Listening on all interfaces (0.0.0.0) with password protection for access from your LAN.'
+      : 'Open it in your browser alongside the local Desktop server.',
     body: `
       <ol class="server-steps">
-        <li>Open the server address below in your browser.</li>
+        <li>Open the server address below in your browser${lanUrls.length ? ' (use the LAN address from another device on your network)' : ''}.</li>
         <li>The page asks for a pairing link by default. Select <strong>Use password</strong> instead — the address is filled in automatically.</li>
         <li>Paste the password below and connect. Its sessions and config come from the <span class="mono">${esc(profile)}</span> profile.</li>
       </ol>
-      <div class="field mt"><label for="profile-server-url">Server address</label>
-        <div class="gap-row" style="flex-wrap:nowrap">
-          <input id="profile-server-url" class="mono" style="flex:1;min-width:0" type="text" readonly value="${esc(url)}" />
-          <button class="btn sm" type="button" data-modal-copy="${esc(url)}">Copy</button>
-        </div>
-      </div>
+      ${addressFields}${lanWarning}
       <div class="field mt"><label for="profile-server-password">Password</label>
         <div class="gap-row" style="flex-wrap:nowrap">
           <input id="profile-server-password" class="mono" style="flex:1;min-width:0" type="text" readonly value="${esc(password)}" />
@@ -1632,6 +1668,90 @@ function openProfileServerDialog(profile, server) {
   });
 }
 
+const ADAPTER_KIND_LABELS = {
+  wifi: 'Wi-Fi',
+  ethernet: 'Ethernet',
+  vpn: 'VPN',
+  virtual: 'Virtual',
+  other: 'Network',
+};
+
+function adapterRowsHtml(addresses) {
+  return addresses.map((item) => {
+    const kindLabel = ADAPTER_KIND_LABELS[item.kind] || 'Network';
+    const kindClass = item.kind === 'wifi' || item.kind === 'ethernet' ? 'allow' : item.kind === 'vpn' ? 'ask' : '';
+    const adapterName = item.interface || 'Network adapter';
+    const enabled = item.enabled !== false;
+    return `<div class="row" style="padding:8px 10px;align-items:center;gap:10px">
+      <div style="min-width:0">
+        <div class="gap-row" style="gap:6px">
+          <span class="pill ${kindClass}">${esc(kindLabel)}</span>
+          <span class="small" style="font-weight:600">${esc(adapterName)}</span>
+          ${enabled ? '' : '<span class="pill deny">blocked</span>'}
+        </div>
+        <div class="mono tiny" style="overflow-wrap:anywhere;margin-top:2px">${esc(item.url)}</div>
+      </div>
+      <div class="gap-row" style="flex-wrap:nowrap;gap:4px;flex:none">
+        <button class="btn ghost icon sm" type="button" data-copy="${esc(item.url)}" title="Copy address" aria-label="Copy ${esc(adapterName)} address" ${enabled ? '' : 'disabled'}>${icon('copy')}</button>
+        ${switchHtml(enabled, `data-share-address="${esc(item.address)}" aria-label="Allow access on ${esc(adapterName)}" title="${enabled ? 'Block LAN access on this adapter' : 'Allow LAN access on this adapter'}"`)}
+      </div>
+    </div>`;
+  }).join('');
+}
+
+function desktopShareCard(data) {
+  const share = data.desktopShare || {};
+  const desktopActive = data.desktopActive || data.desktop?.profile || null;
+  const running = Boolean(share.running);
+  const enabled = Boolean(share.enabled);
+  const lanUrls = Array.isArray(share.lanUrls) ? share.lanUrls : [];
+  const addresses = Array.isArray(share.addresses) ? share.addresses : [];
+  const anyEnabled = addresses.some((item) => item.enabled !== false);
+  const addressBlock = addresses.length
+    ? `<div class="mt">
+        <div class="tiny muted">LAN addresses — turn an adapter off to block access on that address (VPN and virtual adapters included):</div>
+        <div class="rows" style="border:1px solid var(--line);border-radius:7px;margin-top:6px">${adapterRowsHtml(addresses)}</div>
+        ${anyEnabled ? '' : '<div class="note warn mt">All LAN addresses are blocked. Turn at least one adapter back on to connect from another device.</div>'}
+      </div>`
+    : running || lanUrls.length
+      ? `<div class="note warn mt">No LAN IPv4 address found. Allow TCP port ${esc(share.port)} through your firewall, or use this PC's LAN IP with that port.</div>`
+      : '';
+  const details = running
+    ? `<dl class="kv mt" style="margin-bottom:0">
+        <dt>Listening</dt>
+        <dd>All interfaces (<span class="mono">0.0.0.0</span>) on port <span class="mono">${esc(share.port)}</span>${desktopActive ? ` — Desktop profile <span class="mono">${esc(desktopActive)}</span>` : ''}</dd>
+        <dt>This PC</dt>
+        <dd class="gap-row" style="flex-wrap:nowrap">
+          <span class="mono" style="overflow-wrap:anywhere">${esc(share.url)}</span>
+          <button class="btn ghost icon sm" type="button" data-copy="${esc(share.url)}" title="Copy address" aria-label="Copy share address" style="margin-left:auto">${icon('copy')}</button>
+        </dd>
+      </dl>
+      ${addressBlock}
+      <dl class="kv mt" style="margin-bottom:0">
+        <dt>Password</dt>
+        <dd class="gap-row" style="flex-wrap:nowrap">
+          <span class="mono" style="overflow-wrap:anywhere">${esc(share.password || '(none)')}</span>
+          ${share.password ? `<button class="btn ghost icon sm" type="button" data-copy="${esc(share.password)}" title="Copy password" aria-label="Copy share password" style="margin-left:auto">${icon('copy')}</button>` : ''}
+        </dd>
+      </dl>
+      <p class="tiny muted" style="margin:8px 0 0">On another device open an enabled LAN address, choose <strong>Use password</strong>, and paste the password. Devices on the same VPN can also reach an enabled VPN address. Traffic is plain HTTP on your network, so use this only on networks you trust. Keep this GUI open while sharing; it follows whichever profile is active in Desktop.${share.targetUrl ? '' : ' The OpenCode Desktop background service is not registered yet, so requests will fail until it is running.'}</p>`
+    : enabled
+      ? `<div class="note warn mt">${esc(share.error || 'LAN sharing is enabled but not running. Toggle it off and on to retry.')}</div>`
+      : '';
+  return `<div class="card mb">
+    <div class="card-body">
+      <div class="gap-row" style="justify-content:space-between;align-items:flex-start">
+        <div>
+          <h2 style="margin:0;font-size:15.5px">Share active Desktop profile on LAN</h2>
+          <p class="tiny muted" style="margin:4px 0 0">Starts a password-protected proxy on <span class="mono">0.0.0.0:${esc(share.port)}</span> that forwards to the OpenCode background service Desktop is using. Use this to open the active Desktop profile from other devices on your network.</p>
+        </div>
+        ${switchHtml(enabled, 'id="desktop-share-toggle" aria-label="Share active Desktop profile on LAN" title="Start or stop the LAN share listener"')}
+      </div>
+      ${details}
+    </div>
+  </div>`;
+}
+
 PAGES.profiles = {
   async load() { return api('/api/profiles'); },
   render(data) {
@@ -1642,6 +1762,8 @@ PAGES.profiles = {
       const activeInDesktop = profile.name === desktopActive;
       const isDefault = profile.name === 'default';
       const serverRunning = Boolean(profile.server?.running);
+      const serverHost = profile.server?.host || profile.serverHost || '127.0.0.1';
+      const lanEnabled = serverHost === '0.0.0.0';
       return `<div class="card" ${activeInDesktop ? 'style="border-color: var(--allow)"' : ''}>
         <div class="card-head">
           <div><h2>${esc(profile.name)}</h2>
@@ -1665,6 +1787,10 @@ PAGES.profiles = {
           </div>
           <div class="path mt" style="overflow-wrap:anywhere">${esc(profile.launcher)}</div></div>
           ${profileServerBlock(profile)}
+          ${activeInDesktop ? '' : `<label class="gap-row tiny" style="margin-top:10px;gap:6px;cursor:${serverRunning ? 'not-allowed' : 'pointer'}" title="${serverRunning ? 'Stop the extra server before changing its listen address' : 'Bind the extra server to 0.0.0.0 so other devices on your network can connect with the password'}">
+            <input type="checkbox" data-profile-server-lan="${esc(profile.name)}" style="width:auto;min-height:auto" ${lanEnabled ? 'checked' : ''} ${serverRunning ? 'disabled' : ''} />
+            <span>Listen on LAN (<span class="mono">0.0.0.0</span>)${serverRunning ? ' — stop server to change' : ''}</span>
+          </label>`}
         </div>
         <div class="card-foot">
           ${isDefault ? '' : `<button class="btn sm danger icon" type="button" data-delete-profile="${esc(profile.name)}" ${(editing || activeInDesktop) ? 'disabled' : ''} title="${activeInDesktop ? 'Switch Desktop to another profile before deleting' : editing ? 'Editing this profile in the GUI' : 'Delete profile'}" aria-label="Delete profile ${esc(profile.name)}" style="margin-right:auto">${icon('trash')}</button>`}
@@ -1685,10 +1811,12 @@ PAGES.profiles = {
       ${pageHead('Profiles', 'Each profile has its own config, skills, MCP servers and session database. Activating a profile restarts the local OpenCode background service with that profile, so OpenCode Desktop reconnects to it.', `<button class="btn primary" type="button" id="new-profile">${icon('plus')} New profile</button>`)}
       <div class="note mb">
         <strong>How activation works.</strong> "Activate for OpenCode Desktop" saves the profile's config/data directories into <span class="mono">service.json</span>, stops the old background service, starts a new one, and waits until it answers. OpenCode Desktop reconnects automatically; if it still shows the old profile, reload its window (Ctrl+R) or run its Reload Configuration command. Sessions are stored per profile, so old sessions stay with their original profile and come back when you switch back. The top-bar <strong>Editing</strong> selector only changes which profile this GUI shows.
-        <br><strong>Using two profiles at once?</strong> Click <strong>Run as server</strong> on another profile card: it starts that profile as a separate local server on a fixed port (4200–4299) with a saved password, without touching the local Desktop service. Open the address in your browser, select <strong>Use password</strong> (the address auto-fills), paste the password, and you are in that profile's server alongside the active Desktop profile. You can also add the address and password in OpenCode Desktop under Settings → Servers → Add server.
+        <br><strong>Using two profiles at once?</strong> Click <strong>Run as server</strong> on another profile card: it starts that profile as a separate local server on a fixed port (4200–4299) with a saved password, without touching the local Desktop service. Open the address in your browser, select <strong>Use password</strong> (the address auto-fills), paste the password, and you are in that profile's server alongside the active Desktop profile. You can also add the address and password in OpenCode Desktop under Settings → Servers → Add server. To reach that server from another device on your network, tick <strong>Listen on LAN (0.0.0.0)</strong> before starting it; the password is still required.
+        <br><strong>Open the active Desktop profile from other devices?</strong> Use <strong>Share active Desktop profile on LAN</strong> above. It listens on <span class="mono">0.0.0.0:4340–4349</span> (or its saved port) and forwards to Desktop's background service; keep this GUI open while sharing, and the profile's password is still required.
         ${desktop.service?.url ? `<br><span class="tiny muted">Background service: <span class="mono">${esc(desktop.service.url)}</span> · ${desktop.service.reachable ? 'running' : 'not answering'}${desktop.profile ? ` · profile ${esc(desktop.profile)}` : ''}</span>` : ''}
       </div>
       ${customNote}
+      ${desktopShareCard(data)}
       <div class="grid cards">${cards}</div>`;
   },
   bind(data) {
@@ -1703,16 +1831,82 @@ PAGES.profiles = {
         await route();
       } catch (error) { toast(error.message, 'error'); button.disabled = false; }
     }));
+    $('#desktop-share-toggle')?.addEventListener('click', async (event) => {
+      const button = event.currentTarget;
+      const enabled = button.getAttribute('aria-checked') === 'true';
+      if (enabled) {
+        const ok = await confirmDialog({
+          title: 'Stop sharing on LAN?',
+          message: 'Other devices will no longer reach the active Desktop profile through the share address. OpenCode Desktop on this PC is unaffected.',
+          confirmLabel: 'Stop sharing',
+          danger: true,
+        });
+        if (!ok) return;
+      }
+      button.disabled = true;
+      try {
+        const result = await api(enabled ? '/api/desktop-share/stop' : '/api/desktop-share/start', { method: 'POST', body: {} });
+        if (result.running) {
+          const first = Array.isArray(result.lanUrls) && result.lanUrls.length ? result.lanUrls[0] : null;
+          toast(first ? `Sharing Desktop profile on LAN at ${first}` : 'Sharing Desktop profile on LAN (no LAN address detected)');
+        } else {
+          toast('Stopped sharing Desktop profile on LAN');
+        }
+        await route();
+      } catch (error) {
+        toast(error.message, 'error');
+        button.disabled = false;
+      }
+    });
+    $$('[data-share-address]').forEach((button) => button.addEventListener('click', async () => {
+      const address = button.dataset.shareAddress;
+      const currentlyEnabled = button.getAttribute('aria-checked') === 'true';
+      button.disabled = true;
+      try {
+        await api('/api/desktop-share/addresses', {
+          method: 'POST',
+          body: { address, enabled: !currentlyEnabled },
+        });
+        toast(!currentlyEnabled
+          ? `Allowed LAN access on ${address}`
+          : `Blocked LAN access on ${address}`);
+        await route();
+      } catch (error) {
+        toast(error.message, 'error');
+        button.disabled = false;
+      }
+    }));
+    $$('[data-profile-server-lan]').forEach((input) => input.addEventListener('change', async () => {
+      const name = input.dataset.profileServerLan;
+      const host = input.checked ? '0.0.0.0' : '127.0.0.1';
+      input.disabled = true;
+      try {
+        await api('/api/profiles/server/host', { method: 'POST', body: { name, host } });
+        toast(host === '0.0.0.0'
+          ? `"${name}" extra server will listen on 0.0.0.0 (all interfaces) once started`
+          : `"${name}" extra server will listen on 127.0.0.1 (this PC only) once started`);
+        await route();
+      } catch (error) {
+        toast(error.message, 'error');
+        input.checked = !input.checked;
+        input.disabled = false;
+      }
+    }));
     $$('[data-run-profile-server]').forEach((button) => button.addEventListener('click', async () => {
       const name = button.dataset.runProfileServer;
+      const lanInput = $(`[data-profile-server-lan="${name}"]`);
+      const host = lanInput?.checked ? '0.0.0.0' : '127.0.0.1';
       const label = button.textContent;
       button.disabled = true;
       button.textContent = 'Starting…';
       try {
-        const result = await api('/api/profiles/server/start', { method: 'POST', body: { name } });
+        const result = await api('/api/profiles/server/start', { method: 'POST', body: { name, host } });
+        const lanUrl = Array.isArray(result.lanUrls) && result.lanUrls.length ? result.lanUrls[0] : null;
         toast(result.alreadyRunning
           ? `"${name}" is already running at ${result.url}`
-          : `Started "${name}" at ${result.url}. Open the address in your browser, choose Use password, and paste the password.`);
+          : host === '0.0.0.0'
+            ? `Started "${name}" listening on 0.0.0.0${lanUrl ? ` — LAN address ${lanUrl}` : ''}. Choose Use password and paste the password.`
+            : `Started "${name}" at ${result.url}. Open the address in your browser, choose Use password, and paste the password.`);
         await route();
         openProfileServerDialog(name, result);
       } catch (error) {
