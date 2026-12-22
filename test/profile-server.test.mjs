@@ -2,6 +2,8 @@ import './isolate-env.mjs';
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { createProfile } from '../src/profiles.mjs';
@@ -10,7 +12,9 @@ import {
   startProfileServer, stopProfileServer, getProfileServerStatuses,
   readProfileServers, readProfileServerHosts, setProfileServerHost,
   forgetProfileServer, profileServersFile, resolveProfileServerBin,
+  setProfileServerAddressEnabled, resumeProfileServerProxies,
   PROFILE_SERVER_PORT_BASE, PROFILE_SERVER_PORT_SPAN,
+  PROFILE_SERVER_INTERNAL_PORT_BASE, PROFILE_SERVER_INTERNAL_PORT_SPAN,
 } from '../src/profile-servers.mjs';
 
 let home;
@@ -59,6 +63,46 @@ function options(h, extra = {}) {
     pollIntervalMs: 1,
     probeTimeoutMs: 200,
     ...extra,
+  };
+}
+
+function freePort(host) {
+  return new Promise((resolve, reject) => {
+    const probe = net.createServer();
+    probe.once('error', reject);
+    probe.listen(0, host, () => {
+      const { port } = probe.address();
+      probe.close(() => resolve(port));
+    });
+  });
+}
+
+async function startUpstream() {
+  const sockets = new Set();
+  const server = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', (chunk) => chunks.push(chunk));
+    req.on('end', () => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        method: req.method,
+        url: req.url,
+        authorization: req.headers.authorization || null,
+        body: Buffer.concat(chunks).toString('utf8'),
+      }));
+    });
+  });
+  server.on('connection', (socket) => {
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return {
+    port: server.address().port,
+    async close() {
+      for (const socket of sockets) socket.destroy();
+      await new Promise((resolve) => server.close(() => resolve()));
+    },
   };
 }
 
@@ -201,14 +245,19 @@ test('startProfileServer can opt into listening on 0.0.0.0 and saves the host pe
   assert.equal(result.lan, true);
   assert.equal(result.url, `http://127.0.0.1:${result.port}`);
   assert.equal(result.bindUrl, `http://0.0.0.0:${result.port}`);
+  assert.equal(result.proxyRunning, true);
   assert.ok(Array.isArray(result.lanUrls));
-  assert.deepEqual(h.state.spawns[0].args, ['serve', '--hostname', '0.0.0.0', '--port', String(result.port)]);
-  assert.equal(readProfileServers().work.host, '0.0.0.0');
+  const savedLan = readProfileServers().work;
+  assert.equal(savedLan.host, '0.0.0.0');
+  assert.ok(savedLan.internalPort >= PROFILE_SERVER_INTERNAL_PORT_BASE && savedLan.internalPort < PROFILE_SERVER_INTERNAL_PORT_BASE + PROFILE_SERVER_INTERNAL_PORT_SPAN);
+  assert.notEqual(savedLan.internalPort, result.port);
+  assert.deepEqual(h.state.spawns[0].args, ['serve', '--hostname', '127.0.0.1', '--port', String(savedLan.internalPort)]);
   assert.equal(readProfileServerHosts().work, '0.0.0.0');
 
   const again = await startProfileServer('work', options(h));
   assert.equal(again.alreadyRunning, true);
   assert.equal(again.host, '0.0.0.0');
+  assert.equal(again.proxyRunning, true);
   assert.equal(h.state.spawns.length, 1);
 
   await assert.rejects(
@@ -220,7 +269,9 @@ test('startProfileServer can opt into listening on 0.0.0.0 and saves the host pe
   const local = await startProfileServer('work', options(h, { host: '127.0.0.1' }));
   assert.equal(local.host, '127.0.0.1');
   assert.equal(local.lan, false);
+  assert.equal(local.proxyRunning, null);
   assert.deepEqual(local.lanUrls, []);
+  assert.equal(readProfileServers().work.internalPort, null);
   assert.deepEqual(h.state.spawns[1].args, ['serve', '--hostname', '127.0.0.1', '--port', String(local.port)]);
 });
 
@@ -242,7 +293,10 @@ test('setProfileServerHost persists preferences before the first start and rejec
 
   const started = await startProfileServer('work', options(h));
   assert.equal(started.host, '0.0.0.0');
-  assert.deepEqual(h.state.spawns[0].args, ['serve', '--hostname', '0.0.0.0', '--port', String(started.port)]);
+  assert.equal(started.proxyRunning, true);
+  const lanSaved = readProfileServers().work;
+  assert.ok(lanSaved.internalPort >= PROFILE_SERVER_INTERNAL_PORT_BASE);
+  assert.deepEqual(h.state.spawns[0].args, ['serve', '--hostname', '127.0.0.1', '--port', String(lanSaved.internalPort)]);
 
   await assert.rejects(
     () => setProfileServerHost('work', '127.0.0.1', { env: process.env, probe: h.probe }),
@@ -253,6 +307,85 @@ test('setProfileServerHost persists preferences before the first start and rejec
   const changed = await setProfileServerHost('work', '127.0.0.1', { env: process.env, probe: h.probe });
   assert.equal(changed.host, '127.0.0.1');
   assert.equal(readProfileServers().work.host, '127.0.0.1');
+});
+
+test('LAN profile server listener proxies to loopback, persists per-address blocking, and resumes after GUI restart', async () => {
+  const upstream = await startUpstream();
+  try {
+    const publicPort = await freePort('0.0.0.0');
+    fs.mkdirSync(path.dirname(profileServersFile()), { recursive: true });
+    fs.writeFileSync(profileServersFile(), JSON.stringify({
+      version: 1,
+      profiles: {
+        work: {
+          port: publicPort,
+          password: 'pw-1234567890123456',
+          host: '0.0.0.0',
+          internalPort: upstream.port,
+          pid: process.pid,
+          disabledAddresses: ['203.0.113.9'],
+        },
+      },
+      hosts: { work: '0.0.0.0' },
+    }));
+    const probe = async () => ({ ok: true, info: { pid: process.pid, version: '2.6.6' } });
+
+    const resumed = await resumeProfileServerProxies(process.env, { probe });
+    assert.deepEqual(resumed.restored, [{ name: 'work', port: publicPort }]);
+
+    const response = await fetch(`http://127.0.0.1:${publicPort}/api/info`, {
+      method: 'POST',
+      headers: { Authorization: 'Basic abc' },
+      body: 'ping',
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), {
+      method: 'POST',
+      url: '/api/info',
+      authorization: 'Basic abc',
+      body: 'ping',
+    });
+
+    const statuses = await getProfileServerStatuses(process.env, { probe });
+    assert.equal(statuses.work.running, true);
+    assert.equal(statuses.work.proxyRunning, true);
+    assert.deepEqual(statuses.work.disabledAddresses, ['203.0.113.9']);
+
+    const allowed = await setProfileServerAddressEnabled('work', '203.0.113.9', true, { env: process.env, probe });
+    assert.deepEqual(allowed.disabledAddresses, []);
+    assert.equal(allowed.proxyRunning, true);
+    const blocked = await setProfileServerAddressEnabled('work', '203.0.113.9', false, { env: process.env, probe });
+    assert.deepEqual(blocked.disabledAddresses, ['203.0.113.9']);
+    assert.deepEqual(readProfileServers().work.disabledAddresses, ['203.0.113.9']);
+
+    await assert.rejects(
+      () => setProfileServerAddressEnabled('work', '127.0.0.1', false, { env: process.env, probe }),
+      (error) => error.statusCode === 400 && /loopback/.test(error.message),
+    );
+    await assert.rejects(
+      () => setProfileServerAddressEnabled('work', 'not-an-ip', false, { env: process.env, probe }),
+      (error) => error.statusCode === 400 && /IPv4/.test(error.message),
+    );
+    await assert.rejects(
+      () => setProfileServerAddressEnabled('missing', '203.0.113.9', false, { env: process.env, probe }),
+      (error) => error.statusCode === 404,
+    );
+    const target = statuses.work.lanAddresses[0];
+    if (target) {
+      const off = await setProfileServerAddressEnabled('work', target.address, false, { env: process.env, probe });
+      const row = off.lanAddresses.find((item) => item.address === target.address);
+      assert.equal(row.enabled, false);
+      assert.equal(off.lanUrls.includes(row.url), false);
+      const on = await setProfileServerAddressEnabled('work', target.address, true, { env: process.env, probe });
+      assert.equal(on.lanAddresses.find((item) => item.address === target.address).enabled, true);
+    }
+
+    const stopped = await stopProfileServer('work', { env: process.env, probe, kill: () => {} });
+    assert.equal(stopped.stopped, true);
+    await assert.rejects(() => fetch(`http://127.0.0.1:${publicPort}/api/info`));
+  } finally {
+    await upstream.close();
+  }
 });
 
 test('forgetProfileServer removes saved settings and resolveProfileServerBin honours OPENCODE_SERVER_BIN', async () => {

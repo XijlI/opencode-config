@@ -368,6 +368,12 @@ test('profile server endpoints validate input and expose server status', async (
   assert.equal(afterHost.json.profiles.find((profile) => profile.name === 'lan-pref').serverHost, '0.0.0.0');
   const badHost = await call('/api/profiles/server/host', { method: 'POST', body: { name: 'lan-pref', host: 'example.com' } });
   assert.equal(badHost.status, 400);
+  const badAddressBody = await call('/api/profiles/server/addresses', { method: 'POST', body: {} });
+  assert.equal(badAddressBody.status, 400);
+  const badProfileAddress = await call('/api/profiles/server/addresses', { method: 'POST', body: { name: 'lan-pref', address: 'not-an-ip', enabled: false } });
+  assert.equal(badProfileAddress.status, 400);
+  const noServerEntry = await call('/api/profiles/server/addresses', { method: 'POST', body: { name: 'lan-pref', address: '203.0.113.9', enabled: false } });
+  assert.equal(noServerEntry.status, 404);
   await call('/api/profiles/lan-pref/delete', { method: 'POST', body: {} });
 });
 

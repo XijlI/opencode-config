@@ -19,6 +19,7 @@ import { getDesktopStatus, detectDesktopProfile, activateDesktopProfile } from '
 import {
   startProfileServer, stopProfileServer, getProfileServerStatuses, forgetProfileServer,
   readProfileServerHosts, setProfileServerHost, normalizeServerHost, PROFILE_SERVER_HOST,
+  setProfileServerAddressEnabled, resumeProfileServerProxies,
 } from './src/profile-servers.mjs';
 import {
   getDesktopShareStatus, startDesktopShare, stopDesktopShare, resumeDesktopShare,
@@ -250,6 +251,14 @@ async function handleApi(req, res, url) {
     const body = await readBody(req);
     if (!profileExists(body.name)) throw fail(404, 'Profile not found');
     const result = await setProfileServerHost(body.name, body.host);
+    return sendJson(res, 200, { success: true, ...result });
+  }
+  if (method === 'POST' && pathname === '/api/profiles/server/addresses') {
+    const body = await readBody(req);
+    if (typeof body.name !== 'string' || typeof body.address !== 'string' || typeof body.enabled !== 'boolean') {
+      throw fail(400, 'name, address and enabled are required');
+    }
+    const result = await setProfileServerAddressEnabled(body.name, body.address, body.enabled);
     return sendJson(res, 200, { success: true, ...result });
   }
   if (method === 'POST' && pathname === '/api/profiles/server/stop') {
@@ -739,6 +748,14 @@ export async function startServer({ port } = {}) {
     if (share.running) console.log(`  Desktop profile LAN share: http://0.0.0.0:${share.port}`);
   } catch (error) {
     console.error('Failed to restore Desktop profile LAN share:', error.message);
+  }
+  try {
+    const restored = await resumeProfileServerProxies();
+    for (const item of restored.restored) {
+      console.log(`  Profile server LAN listener: "${item.name}" http://0.0.0.0:${item.port}`);
+    }
+  } catch (error) {
+    console.error('Failed to restore profile server LAN listeners:', error.message);
   }
   return { server, port: actualPort, url: `http://127.0.0.1:${actualPort}` };
 }
