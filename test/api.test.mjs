@@ -175,6 +175,114 @@ test('MCP endpoints add, toggle, edit and delete', async () => {
   assert.equal(invalid.status, 400);
 });
 
+test('provider endpoints add, list, edit and delete custom providers', async () => {
+  const beforeCount = (await call('/api/overview')).json.counts.providers;
+  const provider = {
+    name: 'Acme',
+    env: ['ACME_API_KEY'],
+    package: '@opencode/ai/providers/openai-compatible',
+    settings: { baseURL: 'https://llm.acme.example/v1' },
+    headers: { 'X-Gateway-Tenant': 'engineering' },
+    models: { 'qwen3-coder': { name: 'Qwen 3 Coder', modelID: 'qwen3-coder-upstream', limit: { context: 128000, output: 8192 } } },
+    discovery: { format: 'openai', path: '/v1/models' },
+  };
+  let res = await call('/api/providers', { method: 'POST', body: { profile: 'default', id: 'acme', config: provider } });
+  assert.equal(res.status, 200);
+  res = await call('/api/providers');
+  assert.equal(res.status, 200);
+  const acme = res.json.providers.find((entry) => entry.id === 'acme');
+  assert.ok(acme);
+  assert.equal(acme.name, 'Acme');
+  assert.equal(acme.baseURL, 'https://llm.acme.example/v1');
+  assert.deepEqual(acme.env, ['ACME_API_KEY']);
+  assert.equal(acme.models[0].id, 'qwen3-coder');
+  assert.equal(acme.models[0].modelID, 'qwen3-coder-upstream');
+  assert.deepEqual(acme.models[0].limit, { context: 128000, output: 8192 });
+  assert.equal(acme.discovery.format, 'openai');
+  const overview = await call('/api/overview');
+  assert.equal(overview.json.counts.providers, beforeCount + 1);
+
+  res = await call('/api/providers/acme', {
+    method: 'PUT',
+    body: {
+      profile: 'default',
+      config: {
+        ...provider,
+        name: 'Acme Gateway',
+        settings: { baseURL: 'https://llm.acme.example/v1?key=${ACME_API_KEY}' },
+        headers: { Authorization: 'Bearer {env:ACME_API_KEY}' },
+        models: { coder: { limit: { context: 64000, output: 4096 } } },
+      },
+    },
+  });
+  assert.equal(res.status, 200);
+  res = await call('/api/providers');
+  const updated = res.json.providers.find((entry) => entry.id === 'acme');
+  assert.equal(updated.name, 'Acme Gateway');
+  assert.deepEqual(updated.models.map((model) => model.id), ['coder']);
+  assert.deepEqual(updated.models[0].limit, { context: 64000, output: 4096 });
+  assert.equal(updated.config.headers.Authorization, 'Bearer {env:ACME_API_KEY}');
+  assert.equal(updated.baseURL, 'https://llm.acme.example/v1?key=${ACME_API_KEY}');
+
+  const badId = await call('/api/providers', { method: 'POST', body: { profile: 'default', id: 'bad/id', config: provider } });
+  assert.equal(badId.status, 400);
+  const badEnv = await call('/api/providers', { method: 'POST', body: { profile: 'default', id: 'bad-env', config: { env: 'NOT_A_LIST' } } });
+  assert.equal(badEnv.status, 400);
+  const badDiscovery = await call('/api/providers', { method: 'POST', body: { profile: 'default', id: 'bad-disc', config: { discovery: { format: 'nope' } } } });
+  assert.equal(badDiscovery.status, 400);
+  const badPath = await call('/api/providers', { method: 'POST', body: { profile: 'default', id: 'bad-path', config: { discovery: { format: 'openai', path: 'models' } } } });
+  assert.equal(badPath.status, 400);
+  const badHeaders = await call('/api/providers', { method: 'POST', body: { profile: 'default', id: 'bad-head', config: { headers: { X: 1 } } } });
+  assert.equal(badHeaders.status, 400);
+
+  res = await call('/api/providers/acme', { method: 'DELETE' });
+  assert.equal(res.status, 200);
+  res = await call('/api/providers');
+  assert.equal(res.json.providers.some((entry) => entry.id === 'acme'), false);
+  res = await call('/api/providers/acme', { method: 'DELETE' });
+  assert.equal(res.status, 404);
+});
+
+test('server environment endpoints edit service.json env and keep managed keys', async () => {
+  const serviceFile = path.join(home, '.config', 'opencode', 'service.json');
+  fs.mkdirSync(path.dirname(serviceFile), { recursive: true });
+  fs.writeFileSync(serviceFile, JSON.stringify({
+    password: 'pw-abc',
+    env: { XDG_CONFIG_HOME: path.join(home, 'xdg-cfg'), ACME_OLD: 'old' },
+  }, null, 2) + '\n');
+  try {
+    let res = await call('/api/server-env');
+    assert.equal(res.status, 200);
+    assert.equal(res.json.exists, true);
+    assert.equal(res.json.entries.find((entry) => entry.name === 'XDG_CONFIG_HOME').managed, true);
+    assert.equal(res.json.entries.find((entry) => entry.name === 'ACME_OLD').managed, false);
+
+    res = await call('/api/server-env', { method: 'PUT', body: { entries: [{ name: 'ACME_API_KEY', value: 'secret-1' }] } });
+    assert.equal(res.status, 200);
+    assert.equal(res.json.success, true);
+    let saved = JSON.parse(fs.readFileSync(serviceFile, 'utf8'));
+    assert.equal(saved.password, 'pw-abc');
+    assert.equal(saved.env.ACME_API_KEY, 'secret-1');
+    assert.equal(saved.env.XDG_CONFIG_HOME, path.join(home, 'xdg-cfg'));
+    assert.equal('ACME_OLD' in saved.env, false);
+
+    res = await call('/api/server-env/set', { method: 'POST', body: { name: 'ACME_API_KEY', value: 'secret-2' } });
+    assert.equal(res.status, 200);
+    saved = JSON.parse(fs.readFileSync(serviceFile, 'utf8'));
+    assert.equal(saved.env.ACME_API_KEY, 'secret-2');
+    assert.equal(saved.password, 'pw-abc');
+
+    const managed = await call('/api/server-env', { method: 'PUT', body: { entries: [{ name: 'XDG_DATA_HOME', value: '/nope' }] } });
+    assert.equal(managed.status, 400);
+    const badValue = await call('/api/server-env/set', { method: 'POST', body: { name: 'ACME_API_KEY', value: 42 } });
+    assert.equal(badValue.status, 400);
+    const afterBad = JSON.parse(fs.readFileSync(serviceFile, 'utf8'));
+    assert.equal(afterBad.env.ACME_API_KEY, 'secret-2');
+  } finally {
+    fs.rmSync(serviceFile, { force: true });
+  }
+});
+
 test('plugin toggle uses v2 plugins directives', async () => {
   const cfg = await call('/api/config');
   await call('/api/config', {

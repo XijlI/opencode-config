@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Local GUI for OpenCode v2 native configuration: tools, skills, MCP, memory, and isolated profiles.",
+  "description": "Local GUI for OpenCode v2 native configuration: tools, skills, MCP, providers, memory, and isolated profiles.",
   "license": "MIT",
   "scripts": {
     "start": "node server.mjs",

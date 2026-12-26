@@ -9,13 +9,16 @@ import { listProfiles, createProfile, deleteProfile, ensureProfile, profileExist
 import { discoverSkills, readSkill, writeSkill, deleteSkill, setSkillHidden, listSkillSources, addSkillSource, skillSourceAddOps, skillSourceRemoveOps } from './src/skills.mjs';
 import { withSkillEnabled } from './src/permissions.mjs';
 import { readMcpServers, mcpSetOps, mcpRemoveOps, mcpToggleOps, MCP_NAME_RE } from './src/mcp.mjs';
+import { readProviders, providerSetOps, providerRemoveOps, PROVIDER_ID_RE } from './src/providers.mjs';
 import { listPlugins, pluginToggleOps, PLUGIN_ID_RE } from './src/plugins.mjs';
+import { syncClawdPlugin } from './src/clawd.mjs';
 import { listAgents, agentToggleOps, readMarkdownAgent, writeMarkdownAgent, toggleMarkdownAgent } from './src/agents.mjs';
 import { memoryInfo, saveMemory } from './src/memory.mjs';
 import { readCliConfig, writeCliConfig } from './src/cli-config.mjs';
 import { buildEffectiveConfig } from './src/effective.mjs';
 import { opencodeVersion, verifyWithOpenCode, authorSkillWithOpenCode, seedProfileAuth } from './src/opencode.mjs';
 import { getDesktopStatus, detectDesktopProfile, activateDesktopProfile } from './src/desktop.mjs';
+import { readServerEnv, replaceServerEnv, setServerEnvValue } from './src/server-env.mjs';
 import {
   startProfileServer, stopProfileServer, getProfileServerStatuses, forgetProfileServer,
   readProfileServerHosts, setProfileServerHost, normalizeServerHost, PROFILE_SERVER_HOST,
@@ -218,7 +221,7 @@ async function handleApi(req, res, url) {
     const sourceProfile = resolveProfile(null, new URLSearchParams({ profile: body.profile || '' }));
     const created = createProfile(body.name, { cloneFrom: body.cloneFrom || null });
     const authSeed = await ensureProfileAuthSeeded(body.name, sourceProfile);
-    return sendJson(res, 201, { success: true, profile: created.name, authSeed });
+    return sendJson(res, 201, { success: true, profile: created.name, authSeed, clawdSync: created.clawdSync || null });
   }
   if (method === 'POST' && pathname === '/api/profiles/activate') {
     const body = await readBody(req);
@@ -230,9 +233,13 @@ async function handleApi(req, res, url) {
       ? before.profile
       : resolveProfile(null, new URLSearchParams({ profile: state.activeProfile || '' }));
     const authSeed = await ensureProfileAuthSeeded(body.name, sourceProfile);
+    let clawdSync = null;
+    try { clawdSync = syncClawdPlugin(body.name); } catch (error) {
+      clawdSync = { changed: false, profile: body.name, plugin: null, reason: error.message };
+    }
     const result = await activateDesktopProfile(body.name);
     writeState({ activeProfile: body.name });
-    return sendJson(res, 200, { success: true, ...result, authSeed, desktop: await getDesktopStatus() });
+    return sendJson(res, 200, { success: true, ...result, authSeed, clawdSync, desktop: await getDesktopStatus() });
   }
   if (method === 'POST' && pathname === '/api/profiles/server/start') {
     const body = await readBody(req);
@@ -244,8 +251,12 @@ async function handleApi(req, res, url) {
       ? before.profile
       : resolveProfile(null, new URLSearchParams({ profile: state.activeProfile || '' }));
     const authSeed = await ensureProfileAuthSeeded(body.name, sourceProfile);
+    let clawdSync = null;
+    try { clawdSync = syncClawdPlugin(body.name); } catch (error) {
+      clawdSync = { changed: false, profile: body.name, plugin: null, reason: error.message };
+    }
     const result = await startProfileServer(body.name, host === undefined ? {} : { host });
-    return sendJson(res, 200, { success: true, ...result, authSeed });
+    return sendJson(res, 200, { success: true, ...result, authSeed, clawdSync });
   }
   if (method === 'POST' && pathname === '/api/profiles/server/host') {
     const body = await readBody(req);
@@ -302,6 +313,7 @@ async function handleApi(req, res, url) {
     const effective = buildEffectiveConfig({ profile, projectDir: projectDir || null });
     const skills = discoverSkills({ configDir: profileInfo.configDir, projectDir: projectDir || null, config: config.config });
     const mcp = readMcpServers(config.config);
+    const providers = readProviders(config.config).providers;
     const agents = listAgents({ configDir: profileInfo.configDir, projectDir: projectDir || null, config: config.config });
     const plugins = listPlugins({ configDir: profileInfo.configDir, projectDir: projectDir || null, config: config.config });
     const cli = readCliConfig(profileInfo.configDir);
@@ -339,6 +351,7 @@ async function handleApi(req, res, url) {
         skillsEnabled: skills.filter((skill) => skill.enabled).length,
         mcp: mcp.servers.length,
         mcpEnabled: mcp.servers.filter((server) => server.enabled).length,
+        providers: providers.length,
         agents: agents.length,
         agentsEnabled: agents.filter((agent) => !agent.disabled).length,
         plugins: plugins.length,
@@ -549,6 +562,58 @@ async function handleApi(req, res, url) {
         const profile = resolveProfile(null, sp);
         const current = readConfig(profile);
         const ops = mcpRemoveOps(current.config, name);
+        const next = applyConfigOps(profile, ops, current.revision);
+        return sendJson(res, 200, { success: true, revision: next.revision });
+      }
+    }
+  }
+
+  // Server environment (env block of the OpenCode background service's service.json)
+  if (method === 'GET' && pathname === '/api/server-env') {
+    return sendJson(res, 200, readServerEnv());
+  }
+  if (method === 'PUT' && pathname === '/api/server-env') {
+    const body = await readBody(req);
+    return sendJson(res, 200, { success: true, ...replaceServerEnv(body.entries) });
+  }
+  if (method === 'POST' && pathname === '/api/server-env/set') {
+    const body = await readBody(req);
+    return sendJson(res, 200, { success: true, ...setServerEnvValue(body.name, body.value) });
+  }
+
+  // Providers
+  if (method === 'GET' && pathname === '/api/providers') {
+    const { profile, projectDir, config } = context(sp);
+    return sendJson(res, 200, { profile, projectDir, file: config.file, ...readProviders(config.config) });
+  }
+  if (method === 'POST' && pathname === '/api/providers') {
+    const body = await readBody(req);
+    const profile = resolveProfile(null, new URLSearchParams({ profile: body.profile || '' }));
+    if (!PROVIDER_ID_RE.test(body.id || '')) throw fail(400, 'Invalid provider ID');
+    const current = readConfig(profile);
+    const ops = providerSetOps(current.config, body.id, body.config);
+    const next = applyConfigOps(profile, ops, current.revision);
+    return sendJson(res, 200, { success: true, revision: next.revision });
+  }
+  {
+    const m = pathname.match(/^\/api\/providers\/([^/]+)$/);
+    if (m) {
+      const id = decodeURIComponent(m[1]);
+      if (method === 'PUT') {
+        const body = await readBody(req);
+        const profile = resolveProfile(null, new URLSearchParams({ profile: body.profile || '' }));
+        const current = readConfig(profile);
+        const ops = providerSetOps(current.config, id, body.config);
+        const next = applyConfigOps(profile, ops, current.revision);
+        return sendJson(res, 200, { success: true, revision: next.revision });
+      }
+      if (method === 'DELETE') {
+        const profile = resolveProfile(null, sp);
+        const current = readConfig(profile);
+        if (!readProviders(current.config).providers.some((provider) => provider.id === id)) {
+          throw fail(404, 'Provider not found');
+        }
+        const ops = providerRemoveOps(current.config, id);
         const next = applyConfigOps(profile, ops, current.revision);
         return sendJson(res, 200, { success: true, revision: next.revision });
       }

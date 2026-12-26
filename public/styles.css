@@ -82,6 +82,7 @@ html[data-theme="dark"] {
 }
 
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 html, body { margin: 0; padding: 0; }
 body {
   background: var(--bg);
@@ -173,11 +174,13 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .grid.cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .grid.cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .grid.cols-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.grid.cols-5 { grid-template-columns: repeat(5, minmax(0, 1fr)); }
 .grid.main-side { grid-template-columns: minmax(0, 1.5fr) minmax(280px, 1fr); align-items: start; }
 .grid.cards { grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); }
 .stack { display: flex; flex-direction: column; gap: 14px; }
 @media (max-width: 1040px) {
   .grid.cols-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .grid.cols-5 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .grid.main-side { grid-template-columns: 1fr; }
 }
 @media (max-width: 760px) {
@@ -334,6 +337,29 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--focus); out
   .rule-row { grid-template-columns: 1fr 1fr; }
   .rule-row.head { display: none; }
   .rule-row .ord { display: none; }
+}
+
+.provider-model-row {
+  display: grid; grid-template-columns: minmax(110px, 1fr) minmax(120px, 1fr) minmax(105px, 1fr) 108px 108px auto;
+  gap: 8px; align-items: center;
+}
+.provider-model-row.head { color: var(--muted); font-size: 11.5px; font-weight: 600; }
+.provider-model-row input { min-height: 30px; padding: 4px 7px; font-size: 12px; }
+@media (max-width: 760px) {
+  .provider-model-row { grid-template-columns: 1fr; }
+  .provider-model-row.head { display: none; }
+}
+
+.server-env-row {
+  display: grid; grid-template-columns: minmax(150px, 0.9fr) minmax(180px, 1.4fr) auto;
+  gap: 8px; align-items: center;
+}
+.server-env-row.head { color: var(--muted); font-size: 11.5px; font-weight: 600; }
+.server-env-row input { min-height: 30px; padding: 4px 7px; font-size: 12px; }
+.server-env-row input[type="password"], .server-env-row input[type="text"] { font-family: var(--mono); }
+@media (max-width: 680px) {
+  .server-env-row { grid-template-columns: 1fr; }
+  .server-env-row.head { display: none; }
 }
 
 /* Source stack */

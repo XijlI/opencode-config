@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DEFAULT_PROFILE, profileNameOk, profilePaths, profilesDir } from './paths.mjs';
 import { ensureConfigFile, configFilesIn } from './config.mjs';
+import { syncClawdPlugin } from './clawd.mjs';
 
 const SKIP_COPY = new Set(['node_modules', '.git', 'cache', 'data', 'state']);
 
@@ -65,7 +66,11 @@ export function createProfile(name, { cloneFrom = null } = {}, env = process.env
     try { fs.rmSync(target.root, { recursive: true, force: true }); } catch {}
     throw error;
   }
-  return { name, ...target };
+  let clawdSync = null;
+  try { clawdSync = syncClawdPlugin(name, env); } catch (error) {
+    clawdSync = { changed: false, profile: name, plugin: null, reason: error.message };
+  }
+  return { name, ...target, clawdSync };
 }
 
 export function deleteProfile(name, { activeProfile = DEFAULT_PROFILE } = {}, env = process.env) {

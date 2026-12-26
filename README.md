@@ -28,13 +28,14 @@ Requirements: Node 22+ and the `opencode` CLI on `PATH` (needed for profile acti
 | **General** | `shell`, `default_agent`, `model`, `small_model`, `username`, `share`, `update`, `snapshots` | Writes v2 field names; empty fields remove the key. Theme/keybinds are in `cli.json`. |
 | **Tools & permissions** | ordered `permissions` array | Per-tool Allow/Ask/Deny for built-in actions, plus a full ordered rule editor (last matching rule wins). |
 | **MCP** | `mcp.servers.<name>` (+ `disabled`) | Add/edit/delete local or remote servers, toggle with `disabled`. |
+| **Providers** | `providers.<id>` (`name`, `env`, `package`, `settings.baseURL`, `models`, `discovery`, `headers`, `body`) | Add/edit/delete custom OpenAI-compatible and gateway providers, or override catalog providers. Models are edited as rows (model ID, upstream `modelID`, display name, optional **Context limit** / **Output limit** in tokens written to each model's `limit.context` / `limit.output`, other `limit` keys such as `input` preserved); optional gateway discovery (`openai`, `openrouter`, `litellm`); credential delivery can use default runtime handling, `Authorization: Bearer {env:VAR}` headers, or a `?key=${VAR}` query parameter; credentials are env var names read by the server, never inline secrets. For Bearer/`?key=` modes the edit dialog can also save the key value to the server environment (`service.json`), and **Profiles → Server environment** edits all server env variables. |
 | **Skills** | `{action: "skill", resource: id, effect: ...}` in `permissions`; `skills[]` external source entries; skill frontmatter for "Hidden from model" | Discovers skills from every OpenCode v2 location, validates frontmatter, toggles write real permission rules (for the model's skill tool; explicit `@id` mentions still load in OpenCode V2), and the "Hidden from model" switch edits `SKILL.md` frontmatter (`disable-model-invocation` / `metadata.opencode/autoinvoke`). Includes All/Enabled/Disabled access and All/Hidden/Visible model-visibility filters plus a search bar. The **External skill sources** card adds/removes `skills[]` entries from the active config — point OpenCode at an existing directory (e.g. a Hermes profile's `skills/`) or HTTP catalog without copying files, and see per-source status and discovered skill counts. "Draft skill" uses `opencode run --standalone` to generate a `SKILL.md` for review. |
 | **Memory** | `AGENTS.md` (global config dir / project root) | Edits the Markdown instructions v2 actually loads, not the legacy `OPENCODE.md`. |
 | **Agents** | `agents.<id>.disabled` or `disabled:` frontmatter | Lists config agents and Markdown agents; toggles real disabled state; edits Markdown agent files. |
 | **Plugins** | `plugins` directives (`-id`, `id`, `*`, `prefix.*`) | Toggling appends/removes v2 disable directives. |
 | **v2 CLI** | `cli.json` | Terminal theme, keybinds, terminal settings, TUI plugins. |
 | **Raw config** | active `opencode.json(c)` | Comment/format-preserving GUI edits use `jsonc-parser`; raw editor saves exactly what you type. Atomic writes + automatic backups. |
-| **Profiles** | isolated XDG roots; extra-server settings in `~/.config/opencode-config/servers.json` | See below. |
+| **Profiles** | isolated XDG roots; `env` block of the default `service.json` (Server environment); extra-server settings in `~/.config/opencode-config/servers.json` | See below. |
 
 Every mutation checks a content revision (409 on external edits), writes atomically, and keeps the last 30 backups per profile in `~/.config/opencode-config/backups/<profile>/`.
 
@@ -63,9 +64,15 @@ On the **Profiles** page (or the top-bar **Use for Desktop** button when editing
 
 Sessions are stored per profile, so **old sessions stay in the profile where they were created** and come back with their original config when you switch back. A newly created session uses the active profile. Switching profiles restarts the local OpenCode service, so avoid doing it in the middle of a running turn. The top-bar **Editing** selector only changes which profile this GUI shows; it does not affect OpenCode until you activate it.
 
+### Server environment (provider API keys)
+
+The **Server environment** card on the **Profiles** page edits the `env` block of `~/.config/opencode/service.json` — the environment the OpenCode background service inherits when it starts (Desktop and the GUI's profile activation both use it). Values are masked in the editor (tick **Show values** to reveal), stored as plain text in `service.json`, and never written into `opencode.jsonc`: provider configs only hold variable names such as `ACME_API_KEY`. Profile activation still manages `XDG_CONFIG_HOME` / `XDG_DATA_HOME`; those rows are shown read-only and preserved on save, along with the service password and any other fields in the file. The environment is shared by whichever profile the background service runs. After changing variables, restart the service (**Restart service** / **Activate for Desktop** on the Profiles page, or `opencode service restart`). Restarting OpenCode Desktop alone only reconnects its window to the existing background service and does not reload the environment; use **Restart service** on the active profile (or the CLI command) so the service process itself restarts. Alternatively, the provider edit dialog's optional **Value for VAR** field (Bearer / `?key=` deliveries) saves that one variable to the same `service.json` env block when you save the provider; leaving it empty keeps the current value. `/connect` in OpenCode remains the way to store credentials in OpenCode's own auth store instead of the environment.
+
 The profile menu's CLI access command `ocp <profile> [args...]` calls the same activation endpoint (the GUI server must be running) and then launches `opencode` against the active profile service. Add `C:\path\to\opencode-config` to `PATH` to use `ocp` anywhere.
 
 For isolated CLI-only runs without touching the desktop service, `opencode --standalone` can be launched manually with `XDG_CONFIG_HOME=<profile>/config` and `XDG_DATA_HOME=<profile>/data`.
+
+**Clawd on Desk integration:** Clawd registers its OpenCode plugin only in the `default` profile's config. When a named profile is created, activated, or started as an extra server, OpenCode Config copies the current Clawd `opencode-plugin-v2` entry from the default profile into that profile's `plugins` array (replacing stale generation paths and preserving other plugins/comments). This keeps the pet working after switching profiles and after Clawd updates its generation directory.
 
 ### Running a profile as an extra server (two profiles at once)
 
@@ -91,7 +98,7 @@ The profile currently active in Desktop can't run as an extra server, so the **P
 
 ## Security
 
-- The GUI binds `127.0.0.1` only. Extra profile servers default to `127.0.0.1`; **Listen on LAN (0.0.0.0)** explicitly opts a profile's server into LAN access: `opencode serve` itself stays bound to loopback on an internal port, while the GUI runs the `0.0.0.0` listener and proxies to it, and its password is still required. Each detected adapter address can be individually blocked from the profile card (blocked addresses are dropped at connection time and existing connections on them are closed). The **Share active Desktop profile on LAN** switch explicitly opts a reverse proxy to the active Desktop service into listening on `0.0.0.0`; it forwards only to the loopback-only Desktop service, the password is still required, and each detected adapter address can be individually blocked from the Profiles page (blocked addresses are dropped at connection time). Allow the chosen port through your firewall if other devices cannot connect.
+- The GUI binds `127.0.0.1` only. Server environment values edited on the Profiles page are kept in `~/.config/opencode/service.json` as plain text (as OpenCode expects), are displayed masked in the editor, and are returned only by the local API; the GUI never writes provider secrets into `opencode.jsonc`. Extra profile servers default to `127.0.0.1`; **Listen on LAN (0.0.0.0)** explicitly opts a profile's server into LAN access: `opencode serve` itself stays bound to loopback on an internal port, while the GUI runs the `0.0.0.0` listener and proxies to it, and its password is still required. Each detected adapter address can be individually blocked from the profile card (blocked addresses are dropped at connection time and existing connections on them are closed). The **Share active Desktop profile on LAN** switch explicitly opts a reverse proxy to the active Desktop service into listening on `0.0.0.0`; it forwards only to the loopback-only Desktop service, the password is still required, and each detected adapter address can be individually blocked from the Profiles page (blocked addresses are dropped at connection time). Allow the chosen port through your firewall if other devices cannot connect.
 - Mutating API calls reject non-localhost `Origin` headers.
 - Static file serving prevents path traversal.
 - No telemetry, no remote calls except when you explicitly click a button that runs the local `opencode` CLI.
@@ -102,7 +109,7 @@ The profile currently active in Desktop can't run as an extra server, so the **P
 npm test
 ```
 
-Covers JSONC-preserving edits and revisions, permission rule evaluation, skill discovery precedence, profile seeding/cloning, MCP/agents/plugins/memory/CLI behavior, effective config precedence and legacy warnings, and the HTTP API including origin checks.
+Covers JSONC-preserving edits and revisions, permission rule evaluation, skill discovery precedence, profile seeding/cloning, MCP/providers/agents/plugins/memory/CLI behavior, effective config precedence and legacy warnings, and the HTTP API including origin checks.
 
 ## License
 
@@ -116,12 +123,14 @@ src/
   jsonc.mjs            comment-preserving JSONC read/edit
   paths.mjs            OpenCode paths + profile XDG roots
   profiles.mjs         create/clone/delete/list profiles
+  clawd.mjs            sync Clawd on Desk's OpenCode plugin across profiles
   config.mjs           active config read/write, edits, backups
   permissions.mjs      v2 ordered permission evaluation
   skills.mjs           skill discovery + CRUD
   frontmatter.mjs      Markdown frontmatter parsing/editing
   cmdline.mjs          Windows .cmd argument escaping (ocp fallback)
   mcp.mjs              native MCP server config ops
+  providers.mjs        custom provider validation, reading and config ops
   plugins.mjs          v2 plugin directives
   agents.mjs           config + Markdown agents
   memory.mjs           AGENTS.md editing and discovery
@@ -132,7 +141,7 @@ src/
   lan-proxy.mjs        shared HTTP/WebSocket proxy with per-local-address blocking
   desktop-share.mjs    LAN reverse proxy for the active Desktop service
   desktop.mjs          Desktop service detection + profile activation
-public/                zero-build vanilla JS/CSS UI
+public/                zero-build vanilla JS/CSS UI (provider-auth.js: Bearer / ?key= helpers)
 bin/ocp.mjs            profile launcher
 ocp.cmd / ocp          launcher wrappers
 test/                  node:test suites

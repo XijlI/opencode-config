@@ -1,3 +1,5 @@
+import { PROVIDER_ENV_VAR_RE, findManagedBearerHeader, readManagedQueryKey, removeManagedQueryKey, setQueryKeyParam } from './provider-auth.js';
+
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 
@@ -22,6 +24,7 @@ const ICONS = {
   general: '<line x1="4" y1="7" x2="20" y2="7"/><circle cx="9" cy="7" r="2"/><line x1="4" y1="17" x2="20" y2="17"/><circle cx="15" cy="17" r="2"/>',
   tools: '<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>',
   mcp: '<path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a6 6 0 0 1-12 0V8Z"/>',
+  providers: '<rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.01M7 17h.01"/>',
   skills: '<path d="m12 3 1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2z"/>',
   memory: '<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M4 19.5V5a2 2 0 0 1 2-2h14v14H6.5A2.5 2.5 0 0 0 4 19.5Z"/>',
   agents: '<rect x="4" y="8" width="16" height="12" rx="2"/><path d="M12 4v4"/><circle cx="12" cy="3" r="1"/><path d="M9 14h.01M15 14h.01"/>',
@@ -254,7 +257,7 @@ function skeleton() {
 const NAV_GROUPS = [
   { label: 'Manage', items: [
     ['overview', 'Overview'], ['general', 'General'], ['tools', 'Tools & permissions'], ['mcp', 'MCP'],
-    ['skills', 'Skills'], ['memory', 'Memory'],
+    ['providers', 'Providers'], ['skills', 'Skills'], ['memory', 'Memory'],
   ] },
   { label: 'Configure', items: [
     ['agents', 'Agents'], ['plugins', 'Plugins'], ['raw', 'Raw config'], ['cli', 'v2 CLI'],
@@ -504,9 +507,10 @@ PAGES.overview = {
       ${pageHead('Overview', `What OpenCode v2 reads for profile <strong>${esc(data.profile)}</strong>${data.paths.isolated ? ' (isolated XDG root)' : ' (real user paths)'}.`, `
         <a class="btn" href="#/raw">Edit raw config</a>
         <button class="btn primary" id="verify-btn" type="button">Verify with OpenCode</button>`)}
-      <div class="grid cols-4 mb">
+      <div class="grid cols-5 mb">
         ${stat(c.skillsEnabled, c.skills, 'Skills enabled')}
         ${stat(c.mcpEnabled, c.mcp, 'MCP servers enabled')}
+        ${stat(c.providers ?? 0, '', 'Providers configured')}
         ${stat(c.agentsEnabled, c.agents, 'Agents enabled')}
         ${stat(c.pluginsEnabled, c.plugins, 'Plugins enabled')}
       </div>
@@ -991,6 +995,460 @@ PAGES.mcp = {
         toast(`Deleted ${name}`);
         await route();
       } catch (error) { toast(error.message, 'error'); }
+    }));
+  },
+};
+
+/* Providers */
+const PROVIDER_PACKAGES = [
+  ['', 'Default — OpenAI-compatible (or canonical provider package)'],
+  ['@opencode/ai/providers/openai-compatible', 'OpenAI-compatible (chat completions)'],
+  ['@opencode/ai/providers/openai-compatible/responses', 'OpenAI-compatible (Responses)'],
+  ['@opencode/ai/providers/openai', 'OpenAI (native)'],
+  ['@opencode/ai/providers/openai/chat', 'OpenAI Chat'],
+  ['@opencode/ai/providers/openai/responses', 'OpenAI Responses'],
+  ['@opencode/ai/providers/anthropic', 'Anthropic'],
+  ['@opencode/ai/providers/anthropic-compatible', 'Anthropic-compatible'],
+  ['@opencode/ai/providers/google', 'Google'],
+  ['@opencode/ai/providers/google-vertex', 'Google Vertex'],
+  ['@opencode/ai/providers/azure', 'Azure'],
+  ['@opencode/ai/providers/amazon-bedrock', 'Amazon Bedrock'],
+  ['@opencode/ai/providers/openrouter', 'OpenRouter (native)'],
+  ['@opencode/ai/providers/xai', 'xAI'],
+];
+
+PAGES.providers = {
+  async load() { return api(withCtx('/api/providers')); },
+  render(data) {
+    const providers = data.providers || [];
+    const cards = providers.map((provider) => {
+      const models = provider.models || [];
+      const shortPackage = provider.package
+        ? provider.package.replace('@opencode/ai/providers/', '')
+        : provider.canonical
+          ? `canonical: ${provider.canonical}`
+          : 'openai-compatible (default)';
+      const discovery = provider.discovery?.format
+        ? `<span class="pill accent" title="Gateway model discovery">discovery: ${esc(provider.discovery.format)}${provider.discovery.path ? ` · ${esc(provider.discovery.path)}` : ''}</span>`
+        : '';
+      const envPills = provider.env.length
+        ? provider.env.map((name) => `<span class="pill">env: ${esc(name)}</span>`).join('')
+        : '<span class="pill">no env var</span>';
+      const managedBearer = findManagedBearerHeader(provider.config?.headers);
+      const managedQueryVar = readManagedQueryKey(provider.baseURL);
+      const authPills = [
+        managedBearer ? `<span class="pill ask" title="Credential sent in Authorization: Bearer using ${esc(managedBearer.variable)}">auth: Bearer header</span>` : '',
+        managedQueryVar ? `<span class="pill ask" title="Credential sent in ?key= query parameter using ${esc(managedQueryVar)}">auth: ?key= query</span>` : '',
+      ].join('');
+      const modelPills = models.length
+        ? models.map((model) => {
+          const limitNote = [
+            model.limit?.context ? `context ${model.limit.context}` : '',
+            model.limit?.output ? `output ${model.limit.output}` : '',
+          ].filter(Boolean).join(', ');
+          return `<span class="pill ${model.disabled ? 'deny' : 'outline'}" title="${esc(model.name || model.id)}${model.modelID ? ` — upstream modelID ${esc(model.modelID)}` : ''}${limitNote ? ` — ${esc(limitNote)}` : ''}">${esc(model.id)}${model.modelID && model.modelID !== model.id ? ` → ${esc(model.modelID)}` : ''}</span>`;
+        }).join('')
+        : '<span class="tiny muted">No models listed in config.</span>';
+      return `<div class="card">
+        <div class="card-head">
+          <div style="min-width:0">
+            <h2>${esc(provider.name || provider.id)} ${provider.name ? `<span class="path-chip">${esc(provider.id)}</span>` : ''}</h2>
+            <p class="gap-row" style="margin-top:6px">
+              <span class="pill outline" title="${esc(provider.package || '@opencode/ai/providers/openai-compatible')}">${esc(shortPackage)}</span>
+              ${provider.package && provider.canonical ? `<span class="pill">canonical: ${esc(provider.canonical)}</span>` : ''}
+              ${discovery}
+              ${authPills}
+            </p>
+          </div>
+        </div>
+        <div class="card-body">
+          <div class="path">${esc(provider.baseURL || 'No baseURL set — uses the package or catalog default')}</div>
+          <div class="gap-row mt">${envPills}</div>
+          <div class="gap-row mt">${modelPills}</div>
+        </div>
+        <div class="card-foot">
+          <button class="btn sm" type="button" data-edit-provider="${esc(provider.id)}">${icon('edit')} Edit</button>
+          <button class="btn sm danger" type="button" data-delete-provider="${esc(provider.id)}">${icon('trash')} Delete</button>
+        </div>
+      </div>`;
+    }).join('');
+
+    return `
+      ${pageHead('Providers', 'Custom and gateway providers under <span class="mono">providers</span> in the active global config. Reference their models as <span class="mono">id/model-id</span> in <span class="mono">model</span> or an agent.', `<a class="btn" href="#/raw">Edit in raw config</a><button class="btn primary" type="button" id="add-provider">${icon('plus')} Add provider</button>`)}
+      <div class="note mb">
+        <strong>Credentials stay out of the config.</strong> List environment variable names in <span class="mono">env</span>, then set their values in <a href="#/profiles">Profiles → Server environment</a> (or <span class="mono">opencode service set env ACME_API_KEY …</span>), or authenticate through <span class="mono">/connect</span>. The edit dialog can also save the value for the Bearer / <span class="mono">?key=</span> variable directly to the server environment. A custom provider with no <span class="mono">package</span> defaults to <span class="mono">@opencode/ai/providers/openai-compatible</span>. Reusing a catalog ID such as <span class="mono">openai</span> overrides that built-in provider's settings, models and requests.
+      </div>
+      ${providers.length ? `<div class="grid cards">${cards}</div>` : `<div class="card"><div class="empty"><strong>No custom providers configured</strong>Add an OpenAI-compatible endpoint, a gateway, or override a catalog provider. Example: base URL <span class="mono">https://llm.acme.example/v1</span>, env <span class="mono">ACME_API_KEY</span>, model <span class="mono">qwen3-coder</span>.</div></div>`}`;
+  },
+  bind(data) {
+    const byId = Object.fromEntries((data.providers || []).map((provider) => [provider.id, provider]));
+
+    const parseObjectJson = (text, label) => {
+      const trimmed = String(text ?? '').trim();
+      if (!trimmed) return null;
+      let value;
+      try { value = JSON.parse(trimmed); } catch { throw new Error(`${label} must be valid JSON`); }
+      if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`${label} must be a JSON object`);
+      return value;
+    };
+
+    const openEditor = (existing) => {
+      const cfg = existing?.config || {};
+      const settings = cfg.settings && typeof cfg.settings === 'object' && !Array.isArray(cfg.settings) ? cfg.settings : {};
+      const currentPackage = existing && typeof cfg.package === 'string' ? cfg.package : '';
+      const packageChoice = currentPackage && !PROVIDER_PACKAGES.some(([value]) => value === currentPackage) ? '__custom__' : currentPackage;
+      const customPackage = packageChoice === '__custom__' ? currentPackage : '';
+      const modelRows = (existing?.models || []).map((model) => ({
+        id: model.id,
+        modelID: model.modelID,
+        name: model.name,
+        context: model.limit?.context ?? '',
+        output: model.limit?.output ?? '',
+      }));
+      if (!existing && !modelRows.length) modelRows.push({ id: '', modelID: '', name: '', context: '', output: '' });
+      const discovery = existing?.discovery || null;
+      const envText = (existing?.env || []).join('\n');
+      const rawBaseURL = typeof settings.baseURL === 'string' ? settings.baseURL : '';
+      const managedBearer = findManagedBearerHeader(cfg.headers);
+      const managedQueryVar = readManagedQueryKey(rawBaseURL);
+      const initialAuthMode = managedBearer ? 'bearer' : managedQueryVar ? 'query' : '';
+      const initialAuthVar = managedBearer?.variable || managedQueryVar || (existing?.env?.[0] || '');
+      const baseURLDisplay = initialAuthMode === 'query' ? removeManagedQueryKey(rawBaseURL) : rawBaseURL;
+      let editorHeaders = cfg.headers;
+      if (managedBearer && cfg.headers && typeof cfg.headers === 'object' && !Array.isArray(cfg.headers)) {
+        editorHeaders = { ...cfg.headers };
+        delete editorHeaders[managedBearer.key];
+      }
+      const headersText = editorHeaders ? JSON.stringify(editorHeaders, null, 2) : '';
+      const bodyText = cfg.body ? JSON.stringify(cfg.body, null, 2) : '';
+
+      const modelRowHtml = (row = {}) => `
+        <div class="provider-model-row" data-model-row>
+          <input class="mono" type="text" data-model="id" spellcheck="false" value="${esc(row.id || '')}" placeholder="qwen3-coder" aria-label="Model ID" />
+          <input class="mono" type="text" data-model="modelID" spellcheck="false" value="${esc(row.modelID || '')}" placeholder="optional upstream modelID" aria-label="Upstream model ID" />
+          <input type="text" data-model="name" spellcheck="false" value="${esc(row.name || '')}" placeholder="optional display name" aria-label="Model display name" />
+          <input class="mono" type="number" min="1" step="1" inputmode="numeric" data-model="context" value="${esc(row.context ?? '')}" placeholder="Context limit" aria-label="Context limit (tokens)" title="Model context window in tokens" />
+          <input class="mono" type="number" min="1" step="1" inputmode="numeric" data-model="output" value="${esc(row.output ?? '')}" placeholder="Output limit" aria-label="Output limit (tokens)" title="Maximum output tokens" />
+          <button class="btn ghost icon sm" type="button" data-remove-model title="Remove model" aria-label="Remove model">${icon('trash')}</button>
+        </div>`;
+
+      openModal({
+        title: existing ? `Edit provider ${existing.name || existing.id}` : 'Add provider',
+        subtitle: 'Writes to providers in the active opencode.jsonc. Comments and other config keys are preserved.',
+        wide: true,
+        body: `
+          <div class="field-row">
+            <div class="field"><label for="provider-id">Provider ID</label>
+              <input id="provider-id" class="mono" type="text" spellcheck="false" value="${esc(existing?.id || '')}" ${existing ? 'disabled' : ''} placeholder="acme" />
+              <span class="hint">Model references use <span class="mono">id/model-id</span>. Reusing a catalog ID overrides that built-in provider.</span></div>
+            <div class="field"><label for="provider-name">Display name</label>
+              <input id="provider-name" type="text" spellcheck="false" value="${esc(cfg.name || '')}" placeholder="Acme" /></div>
+          </div>
+          <div class="field"><label for="provider-package">Runtime package</label>
+            <select id="provider-package">
+              ${PROVIDER_PACKAGES.map(([value, label]) => `<option value="${esc(value)}" ${packageChoice === value ? 'selected' : ''}>${esc(label)}${value ? ` — ${esc(value)}` : ''}</option>`).join('')}
+              <option value="__custom__" ${packageChoice === '__custom__' ? 'selected' : ''}>Custom package, npm package or file:// URL</option>
+            </select>
+            <span class="hint">OpenAI-compatible APIs use <span class="mono">@opencode/ai/providers/openai-compatible</span>.</span></div>
+          <div class="field" id="provider-custom-package-field" hidden><label for="provider-custom-package">Custom package</label>
+            <input id="provider-custom-package" class="mono" type="text" spellcheck="false" value="${esc(customPackage)}" placeholder="@acme/opencode-provider or @opencode/ai/providers/openai" /></div>
+          <div class="field-row">
+            <div class="field"><label for="provider-base-url">Base URL</label>
+              <input id="provider-base-url" class="mono" type="text" spellcheck="false" value="${esc(baseURLDisplay)}" placeholder="https://llm.acme.example/v1" />
+              <span class="hint">Include <span class="mono">/v1</span> when the endpoint expects it. <span class="mono">\${VAR}</span> placeholders are supported.</span></div>
+            <div class="field"><label for="provider-canonical">Canonical catalog provider (optional)</label>
+              <input id="provider-canonical" class="mono" type="text" spellcheck="false" value="${esc(cfg.canonical || '')}" placeholder="e.g. litellm" />
+              <span class="hint">Inherits that built-in provider's catalog defaults and package.</span></div>
+          </div>
+          <div class="field"><label for="provider-env">Credential environment variables</label>
+            <textarea id="provider-env" class="mono" rows="2" spellcheck="false" placeholder="ACME_API_KEY">${esc(envText)}</textarea>
+            <span class="hint">One variable name per line, in order. Values are read from the OpenCode server process (set them on Profiles → Server environment), not stored in the config.</span></div>
+          <div class="field-row">
+            <div class="field"><label for="provider-auth-mode">Credential delivery</label>
+              <select id="provider-auth-mode">
+                <option value="" ${initialAuthMode === '' ? 'selected' : ''}>Default — let the provider runtime handle the key</option>
+                <option value="bearer" ${initialAuthMode === 'bearer' ? 'selected' : ''}>Authorization: Bearer &lt;key&gt; header</option>
+                <option value="query" ${initialAuthMode === 'query' ? 'selected' : ''}>?key=&lt;key&gt; query parameter</option>
+              </select>
+              <span class="hint">Bearer writes <span class="mono">Authorization: Bearer {env:VAR}</span> to headers. Query appends <span class="mono">?key=\${VAR}</span> to the base URL.</span></div>
+            <div class="field" id="provider-auth-var-field" ${initialAuthMode ? '' : 'hidden'}><label for="provider-auth-var">API key environment variable</label>
+              <input id="provider-auth-var" class="mono" type="text" spellcheck="false" value="${esc(initialAuthVar)}" placeholder="ACME_API_KEY" />
+              <span class="hint">Variable name only; the value is read from the server environment (Profiles → Server environment) and added to <span class="mono">env</span> if missing.</span></div>
+          </div>
+          <div class="field" id="provider-auth-value-field" ${initialAuthMode ? '' : 'hidden'}>
+            <label for="provider-auth-value">Value for <span class="mono" id="provider-auth-value-name">${esc(initialAuthVar || 'API key variable')}</span> <span class="muted" style="font-weight:400">(optional)</span></label>
+            <input id="provider-auth-value" class="mono" type="password" spellcheck="false" autocomplete="new-password" placeholder="Leave empty to keep the current server value" />
+            <span class="hint">If filled, saved to the OpenCode service environment (<span class="mono">service.json</span>), never into <span class="mono">opencode.jsonc</span>. Restart the service after saving. All server variables can be edited on Profiles → Server environment.</span>
+          </div>
+          <div class="field-row">
+            <div class="field"><label for="provider-discovery-format">Gateway model discovery</label>
+              <select id="provider-discovery-format">
+                <option value="" ${!discovery ? 'selected' : ''}>Off — list models explicitly below</option>
+                ${['openai', 'openrouter', 'litellm'].map((format) => `<option value="${format}" ${discovery?.format === format ? 'selected' : ''}>${format}</option>`).join('')}
+              </select>
+              <span class="hint">Reads the gateway's model list; configured models below win.</span></div>
+            <div class="field"><label for="provider-discovery-path">Discovery path (optional)</label>
+              <input id="provider-discovery-path" class="mono" type="text" spellcheck="false" value="${esc(discovery?.path || '')}" placeholder="/models" />
+              <span class="hint">URL path on the base URL's host. Leave empty for the format default.</span></div>
+          </div>
+          <div class="field">
+            <div class="gap-row" style="justify-content:space-between">
+              <label style="font-size:12.5px;font-weight:600">Models</label>
+              <button class="btn sm" type="button" id="provider-add-model">${icon('plus')} Add model</button>
+            </div>
+            <div class="provider-model-row head"><span>Model ID (used in references)</span><span>Upstream modelID</span><span>Display name</span><span>Context (tokens)</span><span>Output (tokens)</span><span></span></div>
+            <div id="provider-models" class="stack" style="gap:8px">${modelRows.map(modelRowHtml).join('')}</div>
+            <span class="hint">Model ID becomes <span class="mono">provider/model-id</span>. Upstream modelID is what gets sent to the provider when it differs. Context and Output limits are optional token counts stored in each model's <span class="mono">limit</span> block; leave blank to use the default.</span>
+          </div>
+          <details class="field">
+            <summary style="cursor:pointer;font-size:12.5px;font-weight:600">Advanced: extra headers and request body (JSON)</summary>
+            <div class="field-row mt">
+              <div class="field"><label for="provider-headers">Headers</label>
+                <textarea id="provider-headers" class="code" style="min-height:110px" spellcheck="false" placeholder="{&quot;X-Gateway-Tenant&quot;: &quot;engineering&quot;}">${esc(headersText)}</textarea>
+                <span class="hint">String-valued HTTP headers added to every request.</span></div>
+              <div class="field"><label for="provider-body">Body fields</label>
+                <textarea id="provider-body" class="code" style="min-height:110px" spellcheck="false" placeholder="{&quot;metadata&quot;: {&quot;application&quot;: &quot;opencode&quot;}}">${esc(bodyText)}</textarea>
+                <span class="hint">JSON fields merged into every request body.</span></div>
+            </div>
+          </details>`,
+        footer: `<button class="btn" type="button" data-close>Cancel</button>
+                 <button class="btn primary" type="button" id="provider-save">${existing ? 'Save changes' : 'Add provider'}</button>`,
+        onMount: (dialog, close) => {
+          const packageSelect = $('#provider-package', dialog);
+          const customField = $('#provider-custom-package-field', dialog);
+          const syncPackage = () => { customField.hidden = packageSelect.value !== '__custom__'; };
+          packageSelect.addEventListener('change', syncPackage);
+          syncPackage();
+
+          const authModeSelect = $('#provider-auth-mode', dialog);
+          const authVarField = $('#provider-auth-var-field', dialog);
+          const authVarInput = $('#provider-auth-var', dialog);
+          const authValueField = $('#provider-auth-value-field', dialog);
+          const authValueInput = $('#provider-auth-value', dialog);
+          const authValueName = $('#provider-auth-value-name', dialog);
+          const envInput = $('#provider-env', dialog);
+          let lastAuthVar = authVarInput.value.trim();
+          const syncAuthValue = () => {
+            authValueName.textContent = authVarInput.value.trim() || 'API key variable';
+          };
+          const syncAuth = () => {
+            authVarField.hidden = authModeSelect.value === '';
+            authValueField.hidden = authModeSelect.value === '';
+            if (authModeSelect.value !== '' && !authVarInput.value.trim()) {
+              const firstEnv = (envInput.value || '').split(/[\r\n,]+/).map((value) => value.trim()).filter(Boolean)[0] || '';
+              if (firstEnv) {
+                authVarInput.value = firstEnv;
+                lastAuthVar = firstEnv;
+              }
+            }
+            syncAuthValue();
+          };
+          authModeSelect.addEventListener('change', syncAuth);
+          syncAuth();
+          authVarInput.addEventListener('input', () => {
+            const nextVar = authVarInput.value.trim();
+            if (nextVar) {
+              if (lastAuthVar && nextVar !== lastAuthVar) {
+                const tokens = (envInput.value || '').split(/[\r\n,]+/).map((value) => value.trim()).filter(Boolean);
+                if (tokens.includes(lastAuthVar)) {
+                  const renamed = [];
+                  for (const token of tokens) {
+                    const replaced = token === lastAuthVar ? nextVar : token;
+                    if (!renamed.includes(replaced)) renamed.push(replaced);
+                  }
+                  envInput.value = renamed.join('\n');
+                }
+              }
+              lastAuthVar = nextVar;
+            }
+            syncAuthValue();
+          });
+
+          const modelsHost = $('#provider-models', dialog);
+          $('#provider-add-model', dialog).addEventListener('click', () => {
+            modelsHost.insertAdjacentHTML('beforeend', modelRowHtml());
+            const rows = $$('[data-model-row]', modelsHost);
+            $('input', rows[rows.length - 1])?.focus();
+          });
+          modelsHost.addEventListener('click', (event) => {
+            const remove = event.target.closest('[data-remove-model]');
+            if (!remove) return;
+            remove.closest('[data-model-row]')?.remove();
+          });
+
+          $('#provider-save', dialog).addEventListener('click', async (event) => {
+            const id = existing ? existing.id : ($('#provider-id', dialog).value || '').trim();
+            if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(id)) {
+              toast('Provider ID must be letters, digits, dot, dash or underscore (1-64 characters)', 'error');
+              return;
+            }
+            const customSelected = packageSelect.value === '__custom__';
+            const packageName = customSelected
+              ? ($('#provider-custom-package', dialog).value || '').trim()
+              : packageSelect.value;
+            if (customSelected && !packageName) { toast('Enter the custom runtime package', 'error'); return; }
+
+            const next = { ...cfg };
+            const name = ($('#provider-name', dialog).value || '').trim();
+            if (name) next.name = name; else delete next.name;
+            if (packageName) next.package = packageName; else delete next.package;
+            const canonical = ($('#provider-canonical', dialog).value || '').trim();
+            if (canonical) next.canonical = canonical; else delete next.canonical;
+
+            const authMode = authModeSelect.value;
+            const authVar = (authVarInput.value || '').trim();
+            if (authMode && !PROVIDER_ENV_VAR_RE.test(authVar)) {
+              toast('Enter a valid API key env variable name (letters, digits, underscore; cannot start with a digit)', 'error');
+              return;
+            }
+            const authValue = authMode ? (authValueInput.value || '') : '';
+
+            const env = envInput.value
+              .split(/[\r\n,]+/).map((value) => value.trim()).filter(Boolean);
+            if (authMode && !env.includes(authVar)) env.push(authVar);
+            if (env.length) next.env = env; else delete next.env;
+
+            const settingsNext = { ...settings };
+            let baseURL = ($('#provider-base-url', dialog).value || '').trim();
+            if (authMode === 'query') {
+              if (!baseURL) { toast('Base URL is required for ?key= query authentication', 'error'); return; }
+              baseURL = setQueryKeyParam(baseURL, `\${${authVar}}`);
+            }
+            if (baseURL) settingsNext.baseURL = baseURL; else delete settingsNext.baseURL;
+            if (Object.keys(settingsNext).length) next.settings = settingsNext; else delete next.settings;
+
+            const discoveryFormat = $('#provider-discovery-format', dialog).value;
+            if (discoveryFormat) {
+              const discoveryNext = { ...(discovery || {}), format: discoveryFormat };
+              const discoveryPath = ($('#provider-discovery-path', dialog).value || '').trim();
+              if (discoveryPath) discoveryNext.path = discoveryPath; else delete discoveryNext.path;
+              next.discovery = discoveryNext;
+            } else {
+              delete next.discovery;
+            }
+
+            let headers;
+            let body;
+            try {
+              headers = parseObjectJson($('#provider-headers', dialog).value, 'Headers');
+              body = parseObjectJson($('#provider-body', dialog).value, 'Body fields');
+            } catch (error) {
+              toast(error.message, 'error');
+              return;
+            }
+            if (authMode === 'bearer') {
+              const bearerHeaders = { ...(headers || {}) };
+              for (const key of Object.keys(bearerHeaders)) {
+                if (key.toLowerCase() === 'authorization') delete bearerHeaders[key];
+              }
+              bearerHeaders.Authorization = `Bearer {env:${authVar}}`;
+              headers = bearerHeaders;
+            }
+            if (headers) next.headers = headers; else delete next.headers;
+            if (body) next.body = body; else delete next.body;
+
+            const existingModels = cfg.models && typeof cfg.models === 'object' && !Array.isArray(cfg.models) ? cfg.models : {};
+            const modelsNext = {};
+            const parseTokenLimit = (raw) => {
+              if (!raw) return null;
+              if (!/^\d+$/.test(raw)) return NaN;
+              const value = Number(raw);
+              return Number.isSafeInteger(value) && value > 0 ? value : NaN;
+            };
+            for (const row of $$('[data-model-row]', modelsHost)) {
+              const modelId = ($('[data-model="id"]', row).value || '').trim();
+              const modelID = ($('[data-model="modelID"]', row).value || '').trim();
+              const modelName = ($('[data-model="name"]', row).value || '').trim();
+              const contextRaw = ($('[data-model="context"]', row).value || '').trim();
+              const outputRaw = ($('[data-model="output"]', row).value || '').trim();
+              if (!modelId) {
+                if (modelID || modelName || contextRaw || outputRaw) {
+                  toast('Enter a model ID for each model row (or remove the row)', 'error');
+                  return;
+                }
+                continue;
+              }
+              if (Object.hasOwn(modelsNext, modelId)) {
+                toast(`Duplicate model ID "${modelId}"`, 'error');
+                return;
+              }
+              const contextLimit = parseTokenLimit(contextRaw);
+              if (Number.isNaN(contextLimit)) {
+                toast(`Context limit for "${modelId}" must be a positive whole number of tokens`, 'error');
+                return;
+              }
+              const outputLimit = parseTokenLimit(outputRaw);
+              if (Number.isNaN(outputLimit)) {
+                toast(`Output limit for "${modelId}" must be a positive whole number of tokens`, 'error');
+                return;
+              }
+              const baseModel = existingModels[modelId] && typeof existingModels[modelId] === 'object' && !Array.isArray(existingModels[modelId])
+                ? { ...existingModels[modelId] }
+                : {};
+              if (modelID) baseModel.modelID = modelID; else delete baseModel.modelID;
+              if (modelName) baseModel.name = modelName; else delete baseModel.name;
+              const limitNext = baseModel.limit && typeof baseModel.limit === 'object' && !Array.isArray(baseModel.limit)
+                ? { ...baseModel.limit }
+                : {};
+              if (contextLimit === null) delete limitNext.context; else limitNext.context = contextLimit;
+              if (outputLimit === null) delete limitNext.output; else limitNext.output = outputLimit;
+              if (Object.keys(limitNext).length) baseModel.limit = limitNext; else delete baseModel.limit;
+              modelsNext[modelId] = baseModel;
+            }
+            if (Object.keys(modelsNext).length) next.models = modelsNext; else delete next.models;
+
+            event.target.disabled = true;
+            let envValueSaved = false;
+            if (authMode && authValue) {
+              try {
+                await api('/api/server-env/set', { method: 'POST', body: { name: authVar, value: authValue } });
+                envValueSaved = true;
+              } catch (error) {
+                toast(`Could not save ${authVar} in the server environment: ${error.message}`, 'error');
+                event.target.disabled = false;
+                return;
+              }
+            }
+            try {
+              const savedNote = envValueSaved ? ` and saved ${authVar} in the server environment — restart the service to apply` : '';
+              if (existing) {
+                await api(`/api/providers/${encodeURIComponent(existing.id)}`, { method: 'PUT', body: { profile: state.profile, config: next } });
+                toast(`Updated ${name || id}${savedNote}`);
+              } else {
+                await api('/api/providers', { method: 'POST', body: { profile: state.profile, id, config: next } });
+                toast(`Added ${name || id}${savedNote}`);
+              }
+              close();
+              await route();
+            } catch (error) {
+              toast(envValueSaved
+                ? `Saved ${authVar} in the server environment, but the provider could not be saved: ${error.message}`
+                : error.message, 'error');
+              event.target.disabled = false;
+            }
+          });
+        },
+      });
+    };
+
+    $('#add-provider')?.addEventListener('click', () => openEditor(null));
+    $$('[data-edit-provider]').forEach((button) => button.addEventListener('click', () => openEditor(byId[button.dataset.editProvider])));
+    $$('[data-delete-provider]').forEach((button) => button.addEventListener('click', async () => {
+      const id = button.dataset.deleteProvider;
+      const provider = byId[id];
+      const ok = await confirmDialog({
+        title: 'Delete provider?',
+        message: `Remove provider "${id}" from the active global config? Models referencing ${id}/... will stop resolving.`,
+        confirmLabel: 'Delete',
+        danger: true,
+      });
+      if (!ok) return;
+      button.disabled = true;
+      try {
+        await api(withCtx(`/api/providers/${encodeURIComponent(id)}`), { method: 'DELETE' });
+        toast(`Deleted ${provider?.name || id}`);
+        await route();
+      } catch (error) { toast(error.message, 'error'); button.disabled = false; }
     }));
   },
 };
@@ -1761,8 +2219,130 @@ function desktopShareCard(data) {
   </div>`;
 }
 
+function serverEnvCard(info) {
+  const entries = Array.isArray(info?.entries) ? info.entries : [];
+  const custom = entries.filter((entry) => !entry.managed);
+  const pills = custom.map((entry) => `<span class="pill" title="Value ${entry.value ? 'set' : 'empty'}">env: ${esc(entry.name)}${entry.value ? '' : ' (empty)'}</span>`).join('');
+  const error = info?.error || '';
+  return `<div class="card mb">
+    <div class="card-body">
+      <div class="gap-row" style="justify-content:space-between;align-items:flex-start">
+        <div style="min-width:0">
+          <h2 style="margin:0;font-size:15.5px">Server environment</h2>
+          <p class="tiny muted" style="margin:4px 0 0">Environment variables the OpenCode background service inherits when it starts. Use this to give provider configs their API keys (for example <span class="mono">ACME_API_KEY</span>) without writing secrets into <span class="mono">opencode.jsonc</span>. Profile activation only manages <span class="mono">XDG_CONFIG_HOME</span> and <span class="mono">XDG_DATA_HOME</span> here; restart the service after changes.</p>
+          ${error
+            ? `<div class="note warn mt">Could not read the server environment: ${esc(error)}</div>`
+            : `<div class="gap-row mt">${pills || '<span class="pill">no custom variables</span>'}</div>
+               <div class="path tiny muted" style="margin-top:8px;overflow-wrap:anywhere">${esc(info?.file || '')}</div>`}
+        </div>
+        <button class="btn" type="button" id="edit-server-env" ${error ? 'disabled' : ''} title="${error ? 'Fix service.json before editing its env block' : 'Edit the env block used by the OpenCode background service'}">Edit environment</button>
+      </div>
+    </div>
+  </div>`;
+}
+
+function openServerEnvEditor(info) {
+  const entries = Array.isArray(info?.entries) ? info.entries : [];
+  const managed = entries.filter((entry) => entry.managed);
+  const custom = entries.filter((entry) => !entry.managed);
+  const rowHtml = (entry = {}) => `
+    <div class="server-env-row" data-env-row>
+      <input class="mono" type="text" data-env="name" spellcheck="false" autocomplete="off" value="${esc(entry.name || '')}" placeholder="ACME_API_KEY" aria-label="Variable name" />
+      <input class="mono" type="password" data-env="value" spellcheck="false" autocomplete="new-password" value="${esc(entry.value || '')}" placeholder="Value" aria-label="Variable value" />
+      <button class="btn ghost icon sm" type="button" data-remove-env title="Remove variable" aria-label="Remove variable">${icon('trash')}</button>
+    </div>`;
+  openModal({
+    title: 'Server environment',
+    subtitle: 'Edits the env block the OpenCode background service reads from service.json. Changes apply after the service restarts.',
+    wide: true,
+    body: `
+      <div class="note">Values are stored in <span class="mono">service.json</span> as plain text and inherited by the OpenCode background service, whichever profile it runs. Provider configs in <span class="mono">opencode.jsonc</span> only reference variable names. Restart with <strong>Restart service</strong> or <strong>Activate for Desktop</strong> on the Profiles page after saving.</div>
+      ${managed.length ? `<div class="field"><label>Managed by profile activation</label>
+        <div class="rows" style="border:1px solid var(--line);border-radius:7px">${managed.map((entry) => `
+          <div class="row" style="padding:8px 12px">
+            <div class="row-main"><div class="mono">${esc(entry.name)}</div><div class="path tiny muted" style="overflow-wrap:anywhere">${esc(entry.value)}</div></div>
+            <span class="pill">read-only</span>
+          </div>`).join('')}</div></div>` : ''}
+      <div class="field">
+        <div class="gap-row" style="justify-content:space-between">
+          <label style="font-size:12.5px;font-weight:600">Variables</label>
+          <label class="gap-row tiny muted" style="gap:6px;cursor:pointer"><input type="checkbox" id="server-env-reveal" style="width:auto;min-height:auto" /> Show values</label>
+        </div>
+        ${custom.length ? '' : '<div class="tiny muted" data-env-empty>No custom variables yet.</div>'}
+        <div class="server-env-row head"><span>Name</span><span>Value</span><span></span></div>
+        <div id="server-env-rows" class="stack" style="gap:8px">${custom.map(rowHtml).join('')}</div>
+        <div><button class="btn sm" type="button" id="server-env-add">${icon('plus')} Add variable</button></div>
+        <span class="hint">Names use letters, digits and underscores and cannot start with a digit. <span class="mono">XDG_CONFIG_HOME</span> / <span class="mono">XDG_DATA_HOME</span> are managed by profile activation.</span>
+      </div>
+      <div class="path tiny muted" style="overflow-wrap:anywhere">File: ${esc(info?.file || '')}</div>`,
+    footer: `<button class="btn" type="button" data-close>Cancel</button>
+             <button class="btn primary" type="button" id="server-env-save">Save environment</button>`,
+    onMount: (dialog, close) => {
+      const rowsHost = $('#server-env-rows', dialog);
+      const reveal = $('#server-env-reveal', dialog);
+      reveal?.addEventListener('change', () => {
+        $$('input[data-env="value"]', rowsHost).forEach((input) => { input.type = reveal.checked ? 'text' : 'password'; });
+      });
+      $('#server-env-add', dialog).addEventListener('click', () => {
+        $('[data-env-empty]', dialog)?.remove();
+        rowsHost.insertAdjacentHTML('beforeend', rowHtml());
+        const rows = $$('[data-env-row]', rowsHost);
+        const added = rows[rows.length - 1];
+        const addedValue = $('[data-env="value"]', added);
+        if (reveal.checked && addedValue) addedValue.type = 'text';
+        $('input', added)?.focus();
+      });
+      rowsHost.addEventListener('click', (event) => {
+        const remove = event.target.closest('[data-remove-env]');
+        if (!remove) return;
+        remove.closest('[data-env-row]')?.remove();
+      });
+      $('#server-env-save', dialog).addEventListener('click', async (event) => {
+        const nextEntries = [];
+        const seen = new Set();
+        for (const row of $$('[data-env-row]', rowsHost)) {
+          const name = ($('[data-env="name"]', row).value || '').trim();
+          const value = $('[data-env="value"]', row).value || '';
+          if (!name && !value) continue;
+          if (!name) { toast('Enter a variable name for each row, or remove the row', 'error'); return; }
+          if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) {
+            toast('Variable names must start with a letter or underscore and contain only letters, digits and underscores', 'error');
+            return;
+          }
+          if (/^xdg_(config|data)_home$/i.test(name)) {
+            toast(`${name} is managed by profile activation`, 'error');
+            return;
+          }
+          const key = name.toLowerCase();
+          if (seen.has(key)) { toast(`Duplicate variable name "${name}"`, 'error'); return; }
+          seen.add(key);
+          nextEntries.push({ name, value });
+        }
+        event.target.disabled = true;
+        try {
+          await api('/api/server-env', { method: 'PUT', body: { entries: nextEntries } });
+          toast(nextEntries.length
+            ? `Saved ${nextEntries.length} server environment variable${nextEntries.length === 1 ? '' : 's'} — restart the service to apply`
+            : 'Cleared custom server environment variables — restart the service to apply');
+          close();
+          await route();
+        } catch (error) {
+          toast(error.message, 'error');
+          event.target.disabled = false;
+        }
+      });
+    },
+  });
+}
+
 PAGES.profiles = {
-  async load() { return api('/api/profiles'); },
+  async load() {
+    const [data, serverEnv] = await Promise.all([
+      api('/api/profiles'),
+      api('/api/server-env').catch((error) => ({ file: '', exists: false, entries: [], error: error.message })),
+    ]);
+    return { ...data, serverEnv };
+  },
   render(data) {
     const desktopActive = data.desktopActive;
     const desktop = data.desktop || {};
@@ -1808,7 +2388,7 @@ PAGES.profiles = {
             ? `<button class="btn sm" type="button" data-stop-profile-server="${esc(profile.name)}" title="Stop the extra server for this profile">Stop server</button>`
             : `<button class="btn sm" type="button" data-run-profile-server="${esc(profile.name)}" ${activeInDesktop ? 'disabled' : ''} title="${activeInDesktop ? 'This profile is already the local Desktop service; activate another profile to run it alongside' : 'Start this profile as an extra OpenCode server on a fixed local port that you can open in your browser or add in Desktop'}">Run as server</button>`}
           ${activeInDesktop
-            ? `<button class="btn sm" type="button" data-activate-desktop="${esc(profile.name)}" data-label="Reload service" title="Restart the background service and reload this profile's config">Reload service</button>`
+            ? `<button class="btn sm" type="button" data-activate-desktop="${esc(profile.name)}" data-label="Restart service" title="Restart the background service so it reloads this profile's config and server environment">Restart service</button>`
             : `<button class="btn sm primary" type="button" data-activate-desktop="${esc(profile.name)}" data-label="Activate for Desktop" title="Restart the OpenCode background service with this profile">Activate for Desktop</button>`}
         </div>
       </div>`;
@@ -1825,10 +2405,12 @@ PAGES.profiles = {
         ${desktop.service?.url ? `<br><span class="tiny muted">Background service: <span class="mono">${esc(desktop.service.url)}</span> · ${desktop.service.reachable ? 'running' : 'not answering'}${desktop.profile ? ` · profile ${esc(desktop.profile)}` : ''}</span>` : ''}
       </div>
       ${customNote}
+      ${serverEnvCard(data.serverEnv)}
       ${desktopShareCard(data)}
       <div class="grid cards">${cards}</div>`;
   },
   bind(data) {
+    $('#edit-server-env')?.addEventListener('click', () => openServerEnvEditor(data.serverEnv || {}));
     $$('[data-use-profile]').forEach((button) => button.addEventListener('click', async () => {
       const name = button.dataset.useProfile;
       button.disabled = true;

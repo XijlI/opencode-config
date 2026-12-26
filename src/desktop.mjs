@@ -6,7 +6,7 @@ import { parseJsonc } from './jsonc.mjs';
 import { DEFAULT_PROFILE, profileNameOk, profilePaths } from './paths.mjs';
 import { runOpencode } from './opencode.mjs';
 
-const CONFIG_ENV_KEYS = ['XDG_CONFIG_HOME', 'XDG_DATA_HOME'];
+export const CONFIG_ENV_KEYS = ['XDG_CONFIG_HOME', 'XDG_DATA_HOME'];
 
 function isObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -248,9 +248,11 @@ export async function activateDesktopProfile(name, options = {}) {
   const alreadyActive = before.profile === name;
 
   if (alreadyActive) {
-    const start = await run(['service', 'start']);
-    if (!start.ok) {
-      throw Object.assign(new Error(`Could not start the OpenCode background service.\n${cleanError(start)}`), { statusCode: 500 });
+    // Reloading config is not enough to pick up env edits from service.json: the service only
+    // reads its environment when the process starts, so restart the background service itself.
+    const restart = await run(['service', 'restart']);
+    if (!restart.ok) {
+      throw Object.assign(new Error(`Could not restart the OpenCode background service.\n${cleanError(restart)}`), { statusCode: 500 });
     }
     await run(['reload']);
     const health = await waitForReady(probe, env, timeoutMs, pollMs);

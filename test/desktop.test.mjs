@@ -102,11 +102,23 @@ test('activateDesktopProfile restarts the service and polls health', async () =>
   assert.equal(probes >= 2, true);
   assert.equal(detectDesktopProfile().profile, 'work');
 
-  // Activating the already-active profile only ensures/reloads, without stopping.
+  // Activating the already-active profile restarts it so env edits are picked up, without stopping first.
   calls.length = 0;
   const second = await activateDesktopProfile('work', { runner, probe: async () => ({ ok: true, url: 'http://127.0.0.1:28894' }), pollIntervalMs: 5 });
   assert.equal(second.alreadyActive, true);
-  assert.deepEqual(calls, [['service', 'start'], ['reload']]);
+  assert.deepEqual(calls, [['service', 'restart'], ['reload']]);
+});
+
+test('activateDesktopProfile reports a failed restart for the already-active profile', async () => {
+  setDesktopProfileEnv('work');
+  const runner = async (args) => {
+    if (args[0] === 'service' && args[1] === 'restart') return { ok: false, stdout: '', stderr: 'fatal: cannot restart' };
+    return { ok: true, stdout: '', stderr: '' };
+  };
+  await assert.rejects(
+    () => activateDesktopProfile('work', { runner, probe: async () => ({ ok: true }), pollIntervalMs: 5 }),
+    /Could not restart the OpenCode background service/,
+  );
 });
 
 test('activateDesktopProfile rolls back service.json if the new service fails to start', async () => {

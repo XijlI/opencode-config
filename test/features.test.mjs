@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { readConfig, applyConfigOps } from '../src/config.mjs';
 import { readMcpServers, mcpSetOps, mcpToggleOps, mcpRemoveOps } from '../src/mcp.mjs';
+import { readProviders, providerSetOps, providerRemoveOps, validateProviderConfig } from '../src/providers.mjs';
 import { listPlugins, pluginToggleOps, pluginEnabled } from '../src/plugins.mjs';
 import { listAgents, agentToggleOps, toggleMarkdownAgent } from '../src/agents.mjs';
 import { memoryInfo, saveMemory } from '../src/memory.mjs';
@@ -51,6 +52,47 @@ test('MCP add/toggle/remove writes native mcp.servers and preserves comments', (
   cfg = readConfig('default');
   next = applyConfigOps('default', mcpRemoveOps(cfg.config, 'playwright'), cfg.revision);
   assert.deepEqual(next.config.mcp.servers, {});
+});
+
+test('custom provider ops preserve comments and validate fields', () => {
+  let cfg = readConfig('default');
+  const provider = {
+    name: 'Acme',
+    env: ['ACME_API_KEY'],
+    package: '@opencode/ai/providers/openai-compatible',
+    settings: { baseURL: 'https://llm.acme.example/v1' },
+    models: {
+      'qwen3-coder': { name: 'Qwen 3 Coder', limit: { context: 128000, output: 8192 } },
+    },
+  };
+  let next = applyConfigOps('default', providerSetOps(cfg.config, 'acme', provider), cfg.revision);
+  assert.deepEqual(next.config.providers.acme, provider);
+  assert.match(next.content, /\/\/ my config/);
+
+  cfg = readConfig('default');
+  const list = readProviders(cfg.config);
+  assert.equal(list.providers.length, 1);
+  assert.equal(list.providers[0].id, 'acme');
+  assert.equal(list.providers[0].baseURL, 'https://llm.acme.example/v1');
+  assert.equal(list.providers[0].models[0].id, 'qwen3-coder');
+  assert.deepEqual(list.providers[0].models[0].limit, { context: 128000, output: 8192 });
+  assert.equal(list.providers[0].discovery, null);
+  assert.equal(readProviders({ providers: { broken: 'nope' } }).providers.length, 0);
+
+  next = applyConfigOps('default', providerRemoveOps(cfg.config, 'acme'), cfg.revision);
+  assert.deepEqual(next.config.providers, {});
+  assert.throws(() => providerSetOps({}, 'bad/id', provider), (error) => error.statusCode === 400);
+  assert.throws(() => validateProviderConfig({ env: 'KEY' }), (error) => error.statusCode === 400);
+  assert.throws(() => validateProviderConfig({ settings: { baseURL: 5 } }), (error) => error.statusCode === 400);
+  assert.throws(() => validateProviderConfig({ discovery: { format: 'missing' } }), (error) => error.statusCode === 400);
+  assert.throws(() => validateProviderConfig({ models: { coder: { disabled: 'yes' } } }), (error) => error.statusCode === 400);
+  assert.throws(() => validateProviderConfig({ models: { coder: { limit: 'big' } } }), (error) => error.statusCode === 400);
+  assert.throws(() => validateProviderConfig({ models: { coder: { limit: { context: '128000' } } } }), (error) => error.statusCode === 400);
+  assert.throws(() => validateProviderConfig({ models: { coder: { limit: { output: 0 } } } }), (error) => error.statusCode === 400);
+  assert.throws(() => validateProviderConfig({ models: { coder: { limit: { context: 1.5 } } } }), (error) => error.statusCode === 400);
+  assert.doesNotThrow(() => validateProviderConfig({ models: { coder: { limit: { context: 128000, input: 120000, output: 8192 } } } }));
+  assert.throws(() => providerRemoveOps({}, ''), (error) => error.statusCode === 400);
+  assert.doesNotThrow(() => validateProviderConfig({}));
 });
 
 test('plugin directives toggle enabled state and local plugins are discovered', () => {
