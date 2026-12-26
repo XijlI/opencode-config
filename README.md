@@ -113,7 +113,7 @@ Covers JSONC-preserving edits and revisions, permission rule evaluation, skill d
 
 ## License
 
-[MIT](LICENSE) © 2026 opencode-config contributors
+[MIT](LICENSE) © 2026 XijlI
 
 ## Project layout
 
