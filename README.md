@@ -6,7 +6,7 @@ Built for OpenCode **2.6.x** (v2 config format).
 
 ## Run
 
-**Double-click `OpenCode Config.cmd`** in `C:\path\to\opencode-config`. It starts the local server if needed, opens `http://127.0.0.1:4310` in your browser, and reuses an already-running instance. Keep the console window open while you use it (Ctrl+C to stop).
+**Double-click `OpenCode Config.cmd`** in the repository folder. It starts the local server if needed, opens `http://127.0.0.1:4310` in your browser, and reuses an already-running instance. Keep the console window open while you use it (Ctrl+C to stop).
 
 Or from a terminal:
 
@@ -68,7 +68,7 @@ Sessions are stored per profile, so **old sessions stay in the profile where the
 
 The **Server environment** card on the **Profiles** page edits the `env` block of `~/.config/opencode/service.json` — the environment the OpenCode background service inherits when it starts (Desktop and the GUI's profile activation both use it). Values are masked in the editor (tick **Show values** to reveal), stored as plain text in `service.json`, and never written into `opencode.jsonc`: provider configs only hold variable names such as `ACME_API_KEY`. Profile activation still manages `XDG_CONFIG_HOME` / `XDG_DATA_HOME`; those rows are shown read-only and preserved on save, along with the service password and any other fields in the file. The environment is shared by whichever profile the background service runs. After changing variables, restart the service (**Restart service** / **Activate for Desktop** on the Profiles page, or `opencode service restart`). Restarting OpenCode Desktop alone only reconnects its window to the existing background service and does not reload the environment; use **Restart service** on the active profile (or the CLI command) so the service process itself restarts. Alternatively, the provider edit dialog's optional **Value for VAR** field (Bearer / `?key=` deliveries) saves that one variable to the same `service.json` env block when you save the provider; leaving it empty keeps the current value. `/connect` in OpenCode remains the way to store credentials in OpenCode's own auth store instead of the environment.
 
-The profile menu's CLI access command `ocp <profile> [args...]` calls the same activation endpoint (the GUI server must be running) and then launches `opencode` against the active profile service. Add `C:\path\to\opencode-config` to `PATH` to use `ocp` anywhere.
+The profile menu's CLI access command `ocp <profile> [args...]` calls the same activation endpoint (the GUI server must be running) and then launches `opencode` against the active profile service. Add the repository folder to `PATH` to use `ocp` anywhere.
 
 For isolated CLI-only runs without touching the desktop service, `opencode --standalone` can be launched manually with `XDG_CONFIG_HOME=<profile>/config` and `XDG_DATA_HOME=<profile>/data`.
 
@@ -113,7 +113,7 @@ Covers JSONC-preserving edits and revisions, permission rule evaluation, skill d
 
 ## License
 
-[MIT](LICENSE) © 2026 XijlI
+[MIT](LICENSE) © 2026 opencode-config contributors
 
 ## Project layout
 
