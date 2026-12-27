@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DEFAULT_PROFILE, homeDir, profileEnv, profileNameOk, profilePaths } from './paths.mjs';
 import { resolveOpencodeBin } from './opencode.mjs';
-import { detectDesktopProfile, probeService } from './desktop.mjs';
+import { CONFIG_ENV_KEYS, detectDesktopProfile, probeService, readDesktopEnvMap } from './desktop.mjs';
 import { createLanProxy } from './lan-proxy.mjs';
 
 export const PROFILE_SERVER_HOST = '127.0.0.1';
@@ -237,7 +237,17 @@ async function allocateInternalPort(name, entry, entries, publicPort, isFree) {
 }
 
 function serverEnv(name, password, env) {
-  return { ...env, ...profileEnv(name, env), OPENCODE_SERVER_PASSWORD: password };
+  // Extra servers get the same "Server environment" the background service reads from
+  // ~/.config/opencode/service.json (provider API keys etc.). Managed XDG keys are skipped
+  // because each profile supplies its own roots below.
+  const { env: serviceEnv } = readDesktopEnvMap(env);
+  const merged = { ...env };
+  for (const [key, value] of Object.entries(serviceEnv)) {
+    if (typeof value !== 'string') continue;
+    if (CONFIG_ENV_KEYS.some((managed) => managed.toLowerCase() === key.toLowerCase())) continue;
+    merged[key] = value;
+  }
+  return { ...merged, ...profileEnv(name, env), OPENCODE_SERVER_PASSWORD: password };
 }
 
 const profileProxies = new Map();

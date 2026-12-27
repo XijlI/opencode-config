@@ -149,6 +149,32 @@ test('startProfileServer serves the profile on a fixed-range port with profile X
   assert.equal(statuses.work.pid, 4300);
 });
 
+test('startProfileServer passes the shared Server environment from service.json to the extra server', async () => {
+  const defaultConfigDir = profilePaths('default').configDir;
+  fs.mkdirSync(defaultConfigDir, { recursive: true });
+  fs.writeFileSync(path.join(defaultConfigDir, 'service.json'), JSON.stringify({
+    password: 'pw-default',
+    env: {
+      XDG_CONFIG_HOME: path.join(home, 'other-profile', 'config'),
+      XDG_DATA_HOME: path.join(home, 'other-profile', 'data'),
+      WB_API_KEY: 'secret-wb-key',
+      EXTRA_FLAG: '',
+    },
+  }, null, 2) + '\n');
+
+  const h = harness();
+  const result = await startProfileServer('work', options(h));
+  const [{ env }] = h.state.spawns;
+  assert.equal(env.WB_API_KEY, 'secret-wb-key');
+  assert.equal(env.EXTRA_FLAG, '');
+  const workPaths = profilePaths('work');
+  assert.equal(env.XDG_CONFIG_HOME, workPaths.configHome);
+  assert.equal(env.XDG_DATA_HOME, workPaths.dataHome);
+  assert.equal(env.XDG_STATE_HOME, workPaths.stateHome);
+  assert.equal(env.XDG_CACHE_HOME, workPaths.cacheHome);
+  assert.equal(env.OPENCODE_SERVER_PASSWORD, result.password);
+});
+
 test('stopProfileServer kills the server and a later start reuses its saved port and password', async () => {
   const h = harness();
   const first = await startProfileServer('work', options(h));
